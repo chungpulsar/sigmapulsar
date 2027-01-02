@@ -187,3 +187,498 @@ note Default convenience wrapper: FP8 E4M3FN weights & scales in binding 1 (WT =
 fn emit_fp8_e4m3_gemm to ulong
   ret emit_fp8_e4m3_gemm_buf 16
 end
+
+note =========================================================================
+note Direct SM_89 Tensor-Core OCP FP8 (E4M3FN) GEMM (HMMA.16816.F32.BF16 + LDSM.16.M88.4)
+note 64x64 output tile per 256-thread (8-warp, 4x2 warp grid, 16x32/warp) workgroup.
+note Double-buffered ping-pong XOR-swizzled BF16 shA[2*64*32] + shB[2*64*32] (16 KiB, 1 BAR.SYNC/tile),
+note async 2x LDG.E.128 (A) + 2x LDG.E (packed FP8 B) overlapped 100% with LDSM + 8x HMMA.16816,
+note branchless in-register E4M3FN -> BF16x2 unpack via PRMT 0x7632 (exact for all 254 finite codes + NaN),
+note and coalesced bounds-safe epilogue scaling by per-row FP32 S[col].
+note Push constants (identical to emit_fp8_e4m3_gemm_buf, 28 bytes):
+note   pc[0] = M (rows of A and C)
+note   pc[1] = N (cols of C, rows of B)
+note   pc[2] = K4 = K / 4 (K must be a multiple of 32; nBlk = K4 >> 3)
+note   pc[3] = offA (f32 element offset of A in WORK)
+note   pc[4] = offB_u32 (u32 word offset of packed FP8 weights B in buf_var)
+note   pc[5] = offScale (f32 element offset of per-row scale S[N] in buf_var)
+note   pc[6] = offC (f32 element offset of C in WORK)
+note LocalSize(256, 1, 1): dispatch gx = (N + 63) / 64, gy = (M + 63) / 64, gz = 1
+note =========================================================================
+
+const SPVFP8_HMMA_TILE ulong 64
+
+note Shared XOR-swizzled shW (%134) + LDSM base read offsets shA_k0 (%146), shB_k0 (%157)
+fn spv_fp8_hmma_ldsm_offsets to void
+  spv_i4 194 6 129 110 28
+  spv_i4 199 6 130 129 50
+  spv_i4 198 6 131 111 130
+  spv_i4 196 6 132 110 51
+  spv_i4 196 6 133 131 30
+  spv_i4 128 6 134 132 133
+
+  spv_i4 194 6 135 95 52
+  spv_i4 199 6 136 95 57
+  spv_i4 194 6 137 135 28
+  spv_i4 199 6 138 135 28
+  spv_i4 196 6 139 137 51
+  spv_i4 199 6 140 136 56
+  spv_i4 128 6 141 139 140
+  spv_i4 194 6 142 136 51
+  spv_i4 194 6 143 141 28
+  spv_i4 199 6 144 143 50
+  spv_i4 198 6 145 142 144
+  spv_i4 196 6 159 141 51
+  spv_i4 196 6 160 145 30
+  spv_i4 128 6 146 159 160
+
+  spv_i4 196 6 148 138 52
+  spv_i4 199 6 149 136 54
+  spv_i4 196 6 150 142 50
+  spv_i4 128 6 151 148 149
+  spv_i4 128 6 152 151 150
+  spv_i4 194 6 153 136 50
+  spv_i4 199 6 154 153 28
+  spv_i4 194 6 155 149 28
+  spv_i4 198 6 161 154 155
+  spv_i4 196 6 162 152 51
+  spv_i4 196 6 163 161 30
+  spv_i4 128 6 157 162 163
+end
+
+note Issue async 2x LDG.E.128 (A) + 2x LDG.E (packed FP8 B) for tile blk_id into [id0 .. id0+39]:
+note   A f32s at id0+{14,17,20,23,26,29,32,35}, B u32s at id0+{37,39}
+fn spv_fp8_hmma_prefetch buf_var uint id0 uint blk_id uint to void
+  note kA = blk << 5 (%52=5), kB = blk << 3 (%50=3)
+  spv_i4 196 6 id0 blk_id 52
+  spv_i4 196 6 add id0 1 blk_id 50
+  note idxA0..7 = aBase(%120) + kA + 0..7
+  spv_i4 128 6 add id0 2 120 id0
+  spv_i4 128 6 add id0 3 add id0 2 28
+  spv_i4 128 6 add id0 4 add id0 2 30
+  spv_i4 128 6 add id0 5 add id0 2 50
+  spv_i4 128 6 add id0 6 add id0 2 51
+  spv_i4 128 6 add id0 7 add id0 2 52
+  spv_i4 128 6 add id0 8 add id0 2 53
+  spv_i4 128 6 add id0 9 add id0 2 54
+  note idxB0..1 = bBase(%127) + kB + 0..1
+  spv_i4 128 6 add id0 10 127 add id0 1
+  spv_i4 128 6 add id0 11 add id0 10 28
+
+  spv_load_f32_a16 15 add id0 12 add id0 13 add id0 14 add id0 2
+  spv_load_f32     15 add id0 15 add id0 16 add id0 17 add id0 3
+  spv_load_f32     15 add id0 18 add id0 19 add id0 20 add id0 4
+  spv_load_f32     15 add id0 21 add id0 22 add id0 23 add id0 5
+  spv_load_f32_a16 15 add id0 24 add id0 25 add id0 26 add id0 6
+  spv_load_f32     15 add id0 27 add id0 28 add id0 29 add id0 7
+  spv_load_f32     15 add id0 30 add id0 31 add id0 32 add id0 8
+  spv_load_f32     15 add id0 33 add id0 34 add id0 35 add id0 9
+  spv_load_u32 buf_var add id0 36 add id0 37 add id0 10
+  spv_load_u32 buf_var add id0 38 add id0 39 add id0 11
+end
+
+note Branchless in-register E4M3FN byte -> FP32 bitpattern u32 (lower 16 bits always 0).
+note Uses [id0 .. id0+13]; result u32 is at (id0 + 13).
+fn spv_fp8_hmma_decode_byte id0 uint w_id uint prmt_sel_id uint to void
+  note b_hi = prmt(w, 0, sel_k) places byte k into bits 31..24
+  spv_prmt id0 w_id 27 prmt_sel_id
+  note sign_u = b_hi & 0x80000000 (%59)
+  spv_i4 199 6 add id0 1 id0 59
+  note mag_top = b_hi & 0x7f000000 (%60); mag_shl = mag_top >> 4 (%51)
+  spv_i4 199 6 add id0 2 id0 60
+  spv_i4 194 6 add id0 3 add id0 2 51
+  note norm_u = mag_shl + 0x3c000000 (%62)
+  spv_i4 128 6 add id0 4 add id0 3 62
+  note sub_u0 = mag_shl | 0x3c800000 (%63); sub_f1 = f32(sub_u0) - 2^-6 (%64)
+  spv_i4 197 6 add id0 5 add id0 3 63
+  spv_i3 124 8 add id0 6 add id0 5
+  spv_i4 131 8 add id0 7 add id0 6 64
+  spv_i3 124 6 add id0 8 add id0 7
+  note is_sub = mag_shl < 0x00800000 (%61); u_sel = select(is_sub, sub_u1, norm_u)
+  spv_i4 176 9 add id0 9 add id0 3 61
+  spv_i5 169 6 add id0 10 add id0 9 add id0 8 add id0 4
+  note is_nan = mag_shl == 0x07f00000 (%84); u_sel2 = select(is_nan, 0x7fc00000 (%85), u_sel)
+  spv_i4 170 9 add id0 11 add id0 3 84
+  spv_i5 169 6 add id0 12 add id0 11 85 add id0 10
+  note u_res = u_sel2 | sign_u
+  spv_i4 197 6 add id0 13 add id0 12 add id0 1
+end
+
+note Consume prefetched tile at ld0:
+note   1) Pack 8 A f32s -> 4 BF16x2 + STS.128 into shA[shw_id]
+note   2) SWAR 2x-FP8 -> BF16x2 fast-path (20 ALU ops for all 8 normal weights) with
+note      exact fallback for any zero/subnormal/NaN byte, then STS.128 into shB[shw_id].
+note Uses [id0 .. id0+169] (170 IDs).
+fn spv_fp8_hmma_dequant_store id0 uint ld0 uint shw_id uint to void
+  note Fused 4x pack_bf16x2 + STS.128 for A
+  spv_pack_bf16x2 id0 add ld0 14 add ld0 17
+  spv_pack_bf16x2 add id0 1 add ld0 20 add ld0 23
+  spv_pack_bf16x2 add id0 2 add ld0 26 add ld0 29
+  spv_pack_bf16x2 add id0 3 add ld0 32 add ld0 35
+  spv_i4 65 47 add id0 4 48 shw_id
+  spv_sts128_wg add id0 5 add id0 4 id0 add id0 1 add id0 2 add id0 3
+
+  note SWAR special-byte test on w0 (ld0+37) and w1 (ld0+39):
+  note   has_zero_e = ((w & 0x78787878) - 0x01010101) & 0x80808080
+  note   has_nan    = ((w & 0x7f7f7f7f) + 0x01010101) & 0x80808080
+  w0 = add ld0 37
+  w1 = add ld0 39
+  spv_i4 199 6 add id0 6 w0 950
+  spv_i4 199 6 add id0 7 w1 950
+  spv_i4 130 6 add id0 8 add id0 6 951
+  spv_i4 130 6 add id0 9 add id0 7 951
+  spv_i4 199 6 add id0 10 w0 952
+  spv_i4 199 6 add id0 11 w1 952
+  spv_i4 128 6 add id0 12 add id0 10 951
+  spv_i4 128 6 add id0 13 add id0 11 951
+  spv_i4 197 6 add id0 14 add id0 8 add id0 9
+  spv_i4 197 6 add id0 15 add id0 12 add id0 13
+  spv_i4 197 6 add id0 16 add id0 14 add id0 15
+  spv_i4 199 6 add id0 17 add id0 16 953
+  spv_i4 170 9 add id0 18 add id0 17 27
+
+  fast_lbl  = add id0 19
+  slow_lbl  = add id0 50
+  merge_lbl = add id0 169
+  spv_i2 247 merge_lbl 0
+  spv_i3 250 add id0 18 fast_lbl slow_lbl
+
+  note Fast path: 4x SWAR 2-lane E4M3FN -> BF16x2 (all 8 bytes normal, 0 subnormal/0/NaN)
+  spv_i1 248 fast_lbl
+  for pr uint 4
+    w_src = w0
+    if ge pr 2
+      w_src = w1
+    end
+    sel_c = uint 957
+    if ne and pr 1 0
+      sel_c = uint 958
+    end
+    pb = add add id0 20 mul pr 7
+    spv_prmt pb w_src 27 sel_c
+    spv_i4 199 6 add pb 1 pb 954
+    spv_i4 196 6 add pb 2 add pb 1 55
+    spv_i4 199 6 add pb 3 pb 955
+    spv_i4 196 6 add pb 4 add pb 3 51
+    spv_i4 128 6 add pb 5 add pb 4 956
+    spv_i4 197 6 add pb 6 add pb 5 add pb 2
+  end
+  spv_i4 65 47 add id0 48 49 shw_id
+  spv_sts128_wg add id0 49 add id0 48 add id0 26 add id0 33 add id0 40 add id0 47
+  spv_i1 249 merge_lbl
+
+  note Slow path: exact per-lane decode for zeros, subnormals, and NaNs
+  spv_i1 248 slow_lbl
+  spv_fp8_hmma_decode_byte add id0 51 w0 65
+  spv_fp8_hmma_decode_byte add id0 65 w0 66
+  spv_prmt add id0 163 add id0 64 add id0 78 69
+
+  spv_fp8_hmma_decode_byte add id0 79 w0 67
+  spv_fp8_hmma_decode_byte add id0 93 w0 68
+  spv_prmt add id0 164 add id0 92 add id0 106 69
+
+  spv_fp8_hmma_decode_byte add id0 107 w1 65
+  spv_fp8_hmma_decode_byte add id0 121 w1 66
+  spv_prmt add id0 165 add id0 120 add id0 134 69
+
+  spv_fp8_hmma_decode_byte add id0 135 w1 67
+  spv_fp8_hmma_decode_byte add id0 149 w1 68
+  spv_prmt add id0 166 add id0 148 add id0 162 69
+
+  spv_i4 65 47 add id0 167 49 shw_id
+  spv_sts128_wg add id0 168 add id0 167 add id0 163 add id0 164 add id0 165 add id0 166
+  spv_i1 249 merge_lbl
+
+  spv_i1 248 merge_lbl
+end
+
+note 3-quad (12-reg) K=32 Tensor Core step: 6x LDSM.16.M88.4 + 8x HMMA.16816.F32.BF16 (uses [id0..id0+23])
+fn spv_fp8_hmma_step id0 uint sha0_id uint shb0_id uint to void
+  spv_i4 198 6 id0 sha0_id 55
+  spv_i4 198 6 add id0 1 shb0_id 55
+  spv_i4 65 47 add id0 2 48 sha0_id
+  spv_i4 65 47 add id0 3 49 shb0_id
+  spv_i4 128 6 add id0 4 shb0_id 35
+  spv_i4 65 47 add id0 5 49 add id0 4
+  spv_i4 65 47 add id0 6 48 id0
+  spv_i4 65 47 add id0 7 49 add id0 1
+  spv_i4 128 6 add id0 8 add id0 1 35
+  spv_i4 65 47 add id0 9 49 add id0 8
+
+  spv_ldsm_m88_4 42 add id0 10 add id0 2
+  spv_ldsm_m88_4 42 add id0 11 add id0 3
+  spv_ldsm_m88_4 42 add id0 12 add id0 5
+  spv_hmma_16816 add id0 13 70 add id0 10 add id0 11 0 1
+  spv_hmma_16816 add id0 14 71 add id0 10 add id0 11 1 1
+  spv_ldsm_m88_4 42 add id0 15 add id0 7
+  spv_hmma_16816 add id0 16 72 add id0 10 add id0 12 0 1
+  spv_hmma_16816 add id0 17 73 add id0 10 add id0 12 1 0
+  spv_ldsm_m88_4 42 add id0 18 add id0 6
+  spv_ldsm_m88_4 42 add id0 19 add id0 9
+  spv_hmma_16816 add id0 20 70 add id0 18 add id0 15 0 1
+  spv_hmma_16816 add id0 21 71 add id0 18 add id0 15 1 1
+  spv_hmma_16816 add id0 22 72 add id0 18 add id0 19 0 1
+  spv_hmma_16816 add id0 23 73 add id0 18 add id0 19 1 0
+end
+
+note Emit Direct SM_89 HMMA.16816.F32.BF16 OCP FP8 E4M3FN GEMM using weight buffer buf_var (16=WT, 17=LORA)
+fn emit_fp8_e4m3_hmma_buf buf_var uint to ulong
+  spv_preamble 960 256 1 1
+
+  note Types & Double-Buffered Shared Memory: %44=uint 2048 (16 KiB total), %48=shA, %49=shB
+  spv_i3 23 40 8 2
+  spv_i3 23 41 8 4
+  spv_i3 23 42 6 4
+  spv_i3 32 43 7 41
+  spv_i3 43 6 44 2048
+  spv_i3 28 45 6 44
+  spv_i3 32 46 4 45
+  spv_i3 32 47 4 6
+  spv_i3 59 46 48 4
+  spv_i3 59 46 49 4
+
+  note Constants (%50..%69, %80..%85)
+  spv_i3 43 6 50 3
+  spv_i3 43 6 51 4
+  spv_i3 43 6 52 5
+  spv_i3 43 6 53 6
+  spv_i3 43 6 54 7
+  spv_i3 43 6 55 8
+  spv_i3 43 6 56 15
+  spv_i3 43 6 57 31
+  spv_i3 43 6 58 10
+  spv_i3 43 6 59 0x80000000
+  spv_i3 43 6 60 0x7f000000
+  spv_i3 43 6 61 0x00800000
+  spv_i3 43 6 62 0x3c000000
+  spv_i3 43 6 63 0x3c800000
+  spv_i3 43 8 64 0x3c800000
+  spv_i3 43 6 65 0x0444
+  spv_i3 43 6 66 0x1444
+  spv_i3 43 6 67 0x2444
+  spv_i3 43 6 68 0x3444
+  spv_i3 43 6 69 0x7632
+  spv_i3 43 6 80 9
+  spv_i3 43 6 81 17
+  spv_i3 43 6 82 24
+  spv_i3 43 6 83 25
+  spv_i3 43 6 84 0x07f00000
+  spv_i3 43 6 85 0x7fc00000
+  note SWAR fast-path constants (%950..%958)
+  spv_i3 43 6 950 0x78787878
+  spv_i3 43 6 951 0x01010101
+  spv_i3 43 6 952 0x7f7f7f7f
+  spv_i3 43 6 953 0x80808080
+  spv_i3 43 6 954 0x00800080
+  spv_i3 43 6 955 0x007f007f
+  spv_i3 43 6 956 0x3c003c00
+  spv_i3 43 6 957 0x4140
+  spv_i3 43 6 958 0x4342
+
+  note Function %4 (main)
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  note Locals: %70..%73 = 4x v4f FP32 accumulators (16x32 warp tile), %74 = blk
+  for a uint 4
+    spv_i3 59 43 add uint 70 a 7
+  end
+  spv_i3 59 38 74 7
+
+  note wgX=%91, wgY=%93, tid=%95
+  spv_i4 65 24 90 34 27
+  spv_i3 61 6 91 90
+  spv_i4 65 24 92 34 28
+  spv_i3 61 6 93 92
+  spv_i4 65 24 94 33 27
+  spv_i3 61 6 95 94
+
+  note Push constants: M=%99, N=%101, K4=%103, offA=%105, offB=%107, offScale=%109, offC=%168
+  spv_load_pc 98 99 27
+  spv_load_pc 100 101 28
+  spv_load_pc 102 103 30
+  spv_load_pc 104 105 50
+  spv_load_pc 106 107 51
+  spv_load_pc 108 109 52
+  spv_load_pc 167 168 53
+  note nBlk = K4 >> 3 (%169)
+  spv_i4 194 6 169 103 50
+
+  for a uint 4
+    spv_quad_zero add uint 75 a add uint 70 a
+  end
+
+  note Writer invariants: wr_row=%110, wr_seg=%111, k_off=%112, aBase=%120, bBase=%127
+  spv_i4 194 6 110 95 30
+  spv_i4 199 6 111 95 50
+  spv_i4 196 6 112 111 50
+  spv_i4 196 6 113 93 53
+  spv_i4 128 6 114 113 110
+  spv_i4 176 9 115 114 99
+  spv_i5 169 6 116 115 114 27
+  spv_i4 196 6 117 103 30
+  spv_i4 132 6 118 116 117
+  spv_i4 128 6 119 105 118
+  spv_i4 128 6 120 119 112
+
+  spv_i4 196 6 121 91 53
+  spv_i4 128 6 122 121 110
+  spv_i4 176 9 123 122 101
+  spv_i5 169 6 124 123 122 27
+  spv_i4 132 6 125 124 103
+  spv_i4 196 6 126 111 28
+  spv_i4 128 6 128 107 125
+  spv_i4 128 6 127 128 126
+
+  spv_fp8_hmma_ldsm_offsets
+
+  note Prologue: load + decode tile 0 into ping-pong buffer 0 (if nBlk > 0)
+  spv_i4 174 9 164 169 27
+  spv_i2 247 710 0
+  spv_i3 250 164 165 710
+
+  spv_i1 248 165
+  spv_fp8_hmma_prefetch buf_var 170 27
+  spv_fp8_hmma_dequant_store 210 170 134
+  spv_wg_barrier
+  spv_i2 62 74 28
+  spv_i1 249 390
+
+  note Main software-pipelined loop: blk = 1 .. nBlk-1 (1 BAR.SYNC/tile, LDG(blk) overlapped with HMMA(blk-1))
+  spv_i1 248 390
+  spv_i3 246 670 660 0
+  spv_i1 249 391
+  spv_i1 248 391
+  spv_i3 61 6 392 74
+  spv_i4 176 9 393 392 169
+  spv_i3 250 393 394 670
+
+  spv_i1 248 394
+  note cur_buf = ((blk - 1) & 1) << 10
+  spv_i4 130 6 395 392 28
+  spv_i4 199 6 396 395 28
+  spv_i4 196 6 397 396 58
+  spv_i4 128 6 398 146 397
+  spv_i4 128 6 399 157 397
+
+  note 1) Async global LDG prefetch for tile blk
+  spv_fp8_hmma_prefetch buf_var 420 392
+  note 2) Tensor Core LDSM + 8x HMMA.16816 on tile blk-1 while LDGs stream
+  spv_fp8_hmma_step 460 398 399
+  note 3) Pack A + decode FP8 B -> STS.128 into nxt_buf = (blk & 1) << 10
+  spv_i4 199 6 400 392 28
+  spv_i4 196 6 401 400 58
+  spv_i4 128 6 402 134 401
+  spv_fp8_hmma_dequant_store 490 420 402
+  note 4) Single BAR.SYNC
+  spv_wg_barrier
+  spv_i1 249 660
+
+  spv_i1 248 660
+  spv_i4 128 6 661 392 28
+  spv_i2 62 74 661
+  spv_i1 249 390
+
+  note Drain final tile last = nBlk - 1 from last_buf = ((nBlk - 1) & 1) << 10
+  spv_i1 248 670
+  spv_i4 130 6 671 169 28
+  spv_i4 199 6 672 671 28
+  spv_i4 196 6 673 672 58
+  spv_i4 128 6 674 146 673
+  spv_i4 128 6 675 157 673
+  spv_fp8_hmma_step 680 674 675
+  spv_i1 249 710
+
+  note %710: Post-loop coalesced bounds-safe HMMA 16x32 warp-fragment stores scaled by S[col]
+  spv_i1 248 710
+  spv_i4 65 24 711 34 27
+  spv_i3 61 6 712 711
+  spv_i4 65 24 713 34 28
+  spv_i3 61 6 714 713
+  spv_i4 65 24 715 33 27
+  spv_i3 61 6 716 715
+
+  spv_i4 194 6 717 716 52
+  spv_i4 199 6 718 716 57
+  spv_i4 194 6 719 717 28
+  spv_i4 199 6 720 717 28
+  spv_i4 194 6 721 718 30
+  spv_i4 199 6 722 718 50
+  spv_i4 196 6 723 722 28
+
+  spv_i4 196 6 724 714 53
+  spv_i4 196 6 725 719 51
+  spv_i4 128 6 726 724 725
+  spv_i4 128 6 727 726 721
+  spv_i4 128 6 728 727 55
+
+  spv_i4 196 6 729 712 53
+  spv_i4 196 6 730 720 52
+  spv_i4 128 6 731 729 730
+  spv_i4 128 6 732 731 723
+
+  spv_i4 128 6 733 732 28
+  spv_i4 128 6 734 732 55
+  spv_i4 128 6 735 732 80
+  spv_i4 128 6 736 732 29
+  spv_i4 128 6 737 732 81
+  spv_i4 128 6 738 732 82
+  spv_i4 128 6 739 732 83
+
+  for c uint 8
+    cid = add uint 732 c
+    spv_i4 176 9 add uint 740 c cid 101
+  end
+  for a uint 4
+    spv_i3 61 41 add uint 748 a add uint 70 a
+  end
+
+  note Load per-row scales S[col_c] once per thread (clamping OOB cols to 0) into 770 + c*5 + 4
+  for c uint 8
+    sb = add uint 770 mul c 5
+    cid = add uint 732 c
+    cok_id = add uint 740 c
+    spv_i5 169 6 sb cok_id cid 27
+    spv_i4 128 6 add sb 1 109 sb
+    spv_load_f32 buf_var add sb 2 add sb 3 add sb 4 add sb 1
+  end
+
+  for rh uint 2
+    row_id = add uint 727 rh
+    rb_id = add uint 810 mul rh 64
+    spv_i4 176 9 rb_id row_id 99
+    spv_i2 247 add rb_id 2 0
+    spv_i3 250 rb_id add rb_id 1 add rb_id 2
+    spv_i1 248 add rb_id 1
+    spv_i4 132 6 add rb_id 3 row_id 101
+    spv_i4 128 6 add rb_id 4 168 add rb_id 3
+    for c uint 8
+      b_idx = shr c 1
+      comp = add mul rh 2 and c 1
+      col_id = add uint 732 c
+      cok_id = add uint 740 c
+      qv_id = add uint 748 b_idx
+      sc_f_id = add add uint 770 mul c 5 4
+      cb_id = add add rb_id 5 mul c 7
+      spv_i2 247 add cb_id 1 0
+      spv_i3 250 cok_id cb_id add cb_id 1
+      spv_i1 248 cb_id
+      spv_i4 81 8 add cb_id 2 qv_id comp
+      spv_i4 133 8 add cb_id 3 add cb_id 2 sc_f_id
+      spv_i4 128 6 add cb_id 4 add rb_id 4 col_id
+      spv_store_f32 15 add cb_id 5 add cb_id 6 add cb_id 4 add cb_id 3
+      spv_i1 249 add cb_id 1
+      spv_i1 248 add cb_id 1
+    end
+    spv_i1 249 add rb_id 2
+    spv_i1 248 add rb_id 2
+  end
+
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+note Default convenience wrapper: Direct SM_89 HMMA FP8 E4M3FN weights & scales in binding 1 (WT = %16)
+fn emit_fp8_e4m3_hmma to ulong
+  ret emit_fp8_e4m3_hmma_buf 16
+end

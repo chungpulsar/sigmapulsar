@@ -382,3 +382,24 @@ note   %16 (bias) <- (fl & 512) ? WT0 : WORK
 fn spv_bind_k0_bufs dummy_id uint fl_id uint to void
 spv_i5 12 6 dummy_id 1 213 fl_id
 end
+
+note Tensor Core HMMA.16816.F16.F16 (1-cycle issue, FP16 accum -> 330.3 TF roof on RTX 4090):
+note   acc_var (v4u quad, holds two 16x8 FP16 tiles: b_half=0 -> Rd+0..1, b_half=1 -> Rd+2..3)
+note   += Ra (v4u, 16x16 FP16) * Rb_half (16x8 FP16: b_half=0 -> Rb+0..1, b_half=1 -> Rb+2..3)
+note   reuse_a=1 sets Ra.reuse bit (ext_op 214..217)
+fn spv_hmma_16816_f16 dummy_id uint acc_var uint ra_quad uint rb_quad uint b_half uint reuse_a uint to void
+ext_op = uint 216
+if eq reuse_a 1
+ext_op = add uint 214 b_half
+else
+ext_op = add uint 216 b_half
+end
+spv_op 8 12
+spv_w 6
+spv_w dummy_id
+spv_w 1
+spv_w ext_op
+spv_w acc_var
+spv_w ra_quad
+spv_w rb_quad
+end

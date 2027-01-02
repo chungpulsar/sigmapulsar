@@ -660,3 +660,43 @@ stream_dma_overlap_test	src	src/gpu/qmd_v3.om
 stream_dma_overlap_test	src	src/gpu/spv_asm.om
 stream_dma_overlap_test	src	src/gpu/stream_dma.om
 stream_dma_overlap_test	src	tests/stream_dma_overlap_test.om
+
+vk_hmma_f16_test	req	/dev/nvidiactl
+vk_hmma_f16_test	src	src/gpu/vk_slot.om
+vk_hmma_f16_test	src	src/gpu/gpu_abi.om
+vk_hmma_f16_test	src	src/gpu/nvrm_ctx.om
+vk_hmma_f16_test	src	src/gpu/sm89_enc.om
+vk_hmma_f16_test	src	src/gpu/sm89_regalloc.om
+vk_hmma_f16_test	src	src/gpu/sm89_sched.om
+vk_hmma_f16_test	src	src/gpu/spv_sm89_cc.om
+vk_hmma_f16_test	src	src/gpu/qmd_v3.om
+vk_hmma_f16_test	src	src/gpu/spv_asm.om
+vk_hmma_f16_test	src	tests/vk_hmma_f16_test.om
+
+vk_fp8_hmma_test	req	/dev/nvidiactl
+vk_fp8_hmma_test	src	src/gpu/vk_slot.om
+vk_fp8_hmma_test	src	src/gpu/gpu_abi.om
+vk_fp8_hmma_test	src	src/gpu/nvrm_ctx.om
+vk_fp8_hmma_test	src	src/gpu/sm89_enc.om
+vk_fp8_hmma_test	src	src/gpu/sm89_regalloc.om
+vk_fp8_hmma_test	src	src/gpu/sm89_sched.om
+vk_fp8_hmma_test	src	src/gpu/spv_sm89_cc.om
+vk_fp8_hmma_test	src	src/gpu/qmd_v3.om
+vk_fp8_hmma_test	src	src/gpu/spv_asm.om
+vk_fp8_hmma_test	src	src/gpu/fp8_nvfp4.om
+vk_fp8_hmma_test	src	src/gpu/spv_fp8.om
+vk_fp8_hmma_test	src	tests/vk_fp8_hmma_test.om
+
+vk_nvfp4_hmma_test	req	/dev/nvidiactl
+vk_nvfp4_hmma_test	src	src/gpu/vk_slot.om
+vk_nvfp4_hmma_test	src	src/gpu/gpu_abi.om
+vk_nvfp4_hmma_test	src	src/gpu/nvrm_ctx.om
+vk_nvfp4_hmma_test	src	src/gpu/sm89_enc.om
+vk_nvfp4_hmma_test	src	src/gpu/sm89_regalloc.om
+vk_nvfp4_hmma_test	src	src/gpu/sm89_sched.om
+vk_nvfp4_hmma_test	src	src/gpu/spv_sm89_cc.om
+vk_nvfp4_hmma_test	src	src/gpu/qmd_v3.om
+vk_nvfp4_hmma_test	src	src/gpu/spv_asm.om
+vk_nvfp4_hmma_test	src	src/gpu/fp8_nvfp4.om
+vk_nvfp4_hmma_test	src	src/gpu/spv_nvfp4.om
+vk_nvfp4_hmma_test	src	tests/vk_nvfp4_hmma_test.om

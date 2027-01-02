@@ -760,6 +760,50 @@ fn sc_hmma_16816 rd uint ra uint rb uint reuse_a uint to void
   put scHasPrev 0 1
 end
 
+fn sc_hmma_16816_f16 rd uint ra uint rb uint reuse_a uint to void
+  for k uint 4
+    sc_wait_dep add ra k 255 255 255 0
+  end
+  for k uint 2
+    rk = add rd k
+    if eq rk get scLastSAddrReg 0
+      put scLastSAddrId 0 0
+      put scLastSAddrReg 0 255
+    end
+    if eq get scHmmaOwn ulong rk 0
+      sc_wait_dep rk 255 255 rk 0
+    end
+  end
+  sc_wait_dep rb add rb 1 255 255 0
+  wt = sc_need_wt rb add rb 1 255 255
+  for k uint 4
+    wt = or wt sc_need_wt add ra k 255 255 255
+  end
+  for k uint 2
+    wt = or wt sc_need_wt 255 255 255 add rd k
+  end
+  w0 = or or 0x723c shl rd 16 shl ra 24
+  w1 = and rb 255
+  w2 = or 0x00000800 and rd 255
+  w3 = or sc_sched 1 7 7 wt shl reuse_a 26
+  sc_emit w0 w1 w2 w3
+  cyc = get scCyc 0
+  tc_st = get scTcRdy 0
+  if gt cyc tc_st
+    tc_st = cyc
+  end
+  put scTcRdy 0 add tc_st 1
+  for k uint 2
+    rk = add rd k
+    if lt rk 255
+      put scRegRdy ulong rk add tc_st 18
+      put scHmmaOwn ulong rk 1
+    end
+  end
+  put scCyc 0 add cyc 1
+  put scHasPrev 0 1
+end
+
 fn sc_shfl_bfly_imm dst uint src uint b_imm uint c_imm uint to void
   sc_wait_dep src 255 255 dst 0
   wt = sc_need_wt src 255 255 dst

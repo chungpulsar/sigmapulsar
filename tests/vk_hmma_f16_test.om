@@ -1,0 +1,1070 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Live RTX 4090 SM_89 HMMA.16816.F16.F16 (1-cycle issue, FP16 accum, 330.3 TF roof)
+note Verification, 4096x4096x4096 Live Throughput Benchmark & Negative-Control Mutant Test.
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note   sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om.
+
+text hfPassPre  "PURE_OMEGA_VK_HMMA_F16 PASS max_abs_err="
+text hfMidTf    " tflops_4096="
+text hfMidUs    " us_4096="
+text hfMidTf8   " tflops_k8192="
+text hfMidUs8   " us_k8192="
+text hfMidRegs  " regs="
+text hfMidSmem  " smem="
+text hfMidMut   " mutants="
+text hfMidXid   "/5 ZERO_XID\n"
+text hfFail     "PURE_OMEGA_VK_HMMA_F16 FAIL step="
+text hfNl       "\n"
+
+global hfHostA uint 32768
+global hfHostB uint 32768
+global hfHostC uint 32768
+global hfRefC  f32  65536
+global hfNum   uchar 32
+
+fn hf_die code ulong to void
+  ign1 = write 1 hfFail 0 len hfFail
+  put hfNum 0 uchar add 48 rem div code 100 10
+  put hfNum 1 uchar add 48 rem div code 10 10
+  put hfNum 2 uchar add 48 rem code 10
+  put hfNum 3 10
+  ign2 = write 1 hfNum 0 4
+  exit 1
+end
+
+fn hf_write_ulong v ulong to void
+  if eq v 0
+    put hfNum 0 48
+    ign = write 1 hfNum 0 1
+    ret
+  end
+  n = ulong 0
+  t = v
+  while gt t 0 bound 24
+    put hfNum n uchar add 48 rem t 10
+    t = div t 10
+    n = add n 1
+  end
+  i = ulong 0
+  while lt i div n 2 bound 12
+    j = sub sub n 1 i
+    c = get hfNum i
+    put hfNum i get hfNum j
+    put hfNum j c
+    i = add i 1
+  end
+  ign = write 1 hfNum 0 n
+end
+
+fn hf_write_f32_4 v f32 to void
+  val = f64 v
+  if lt val 0.0
+    put hfNum 0 45
+    ign = write 1 hfNum 0 1
+    val = sub 0.0 val
+  end
+  scaled = ulong add mul val 10000.0 0.5
+  ip = div scaled 10000
+  fp = rem scaled 10000
+  hf_write_ulong ip
+  put hfNum 0 46
+  put hfNum 1 uchar add 48 rem div fp 1000 10
+  put hfNum 2 uchar add 48 rem div fp 100 10
+  put hfNum 3 uchar add 48 rem div fp 10 10
+  put hfNum 4 uchar add 48 rem fp 10
+  ign2 = write 1 hfNum 0 5
+end
+
+fn hf_write_f64_2 val f64 to void
+  if lt val 0.0
+    put hfNum 0 45
+    ign = write 1 hfNum 0 1
+    val = sub 0.0 val
+  end
+  scaled = ulong add mul val 100.0 0.5
+  ip = div scaled 100
+  fp = rem scaled 100
+  hf_write_ulong ip
+  put hfNum 0 46
+  put hfNum 1 uchar add 48 rem div fp 10 10
+  put hfNum 2 uchar add 48 rem fp 10
+  ign2 = write 1 hfNum 0 3
+end
+
+note Exact IEEE-754 F32 -> F16 bit conversion (normal + zero + subnormal)
+fn hf_f32_to_f16 x f32 to uint
+  u = bitcast uint x
+  s = shl and shr u 31 1 15
+  e = and shr u 23 255
+  m = and u 0x7fffff
+  if eq e 0
+    ret s
+  end
+  if eq e 255
+    ret or s 0x7c00
+  end
+  if lt e 113
+    ret s
+  end
+  if gt e 142
+    ret or s 0x7bff
+  end
+  he = sub e 112
+  hm = shr add m 0x1000 13
+  if ge hm 1024
+    hm = uint 0
+    he = add he 1
+  end
+  ret or or s shl he 10 and hm 1023
+end
+
+note Exact IEEE-754 F16 -> F32 bit conversion
+fn hf_f16_to_f32 h uint to f32
+  s = shl and shr h 15 1 31
+  e = and shr h 10 31
+  m = and h 1023
+  if eq e 0
+    if eq m 0
+      ret bitcast f32 s
+    end
+    f = mul f32 m 0.000000059604644775390625f32
+    if ne s 0
+      ret sub 0.0f32 f
+    end
+    ret f
+  end
+  if eq e 31
+    ret bitcast f32 or s 0x7f800000
+  end
+  fe = add e 112
+  fm = shl m 13
+  ret bitcast f32 or or s shl fe 23 fm
+end
+
+note =========================================================================
+note 128x128 Tiled SM_89 HMMA.16816.F16.F16 GEMM Kernel
+note   C_f16[M, N] = A_f16[M, K] @ B_f16[N, K]^T (packed FP16x2 u32 I/O)
+note   256 threads (8 warps, 4x2 warp grid, 32x64/warp, 8x v4u quad accumulators)
+note   32 KiB double-buffered XOR-swizzled SMEM (shA[4096] + shB[4096])
+note   Per K=32 tile: 4x LDG.E.128 overlapped with 12x LDSM.16.M88.4 +
+note     32x HMMA.16816.F16.F16 (1-cycle TC issue!) + 4x STS.128 + 1x BAR.SYNC
+note   Epilogue: 2-pass SMEM-staged 100% 128B-coalesced STG.E!
+note Push constants:
+note   pc[0]=M (mult of 128), pc[1]=N (mult of 128), pc[2]=Kp (K/2, mult of 16)
+note   pc[3]=offA (u32 in WORK), pc[4]=offB (u32 in WT), pc[5]=offC (u32 in WORK)
+note =========================================================================
+
+note Division-free GROUP_M=16 L2 CTA tile swizzle (uses [id0..id0+18], outputs x_id, y_id)
+fn emit_f16_swz_wg id0 uint m_id uint n_id uint x_id uint y_id uint to void
+  spv_i4 65 24 id0 34 27
+  spv_i3 61 6 add id0 1 id0
+  spv_i4 65 24 add id0 2 34 28
+  spv_i3 61 6 add id0 3 add id0 2
+  spv_i4 128 6 add id0 4 n_id 65
+  spv_i4 194 6 add id0 5 add id0 4 54
+  spv_i4 128 6 add id0 6 m_id 65
+  spv_i4 194 6 add id0 7 add id0 6 54
+  spv_i4 199 6 add id0 8 add id0 3 64
+  spv_i4 128 6 add id0 9 add id0 8 29
+  spv_i4 174 9 add id0 10 add id0 7 add id0 9
+  spv_i4 199 6 add id0 11 add id0 3 56
+  spv_i4 132 6 add id0 12 add id0 11 add id0 5
+  spv_i4 128 6 add id0 13 add id0 12 add id0 1
+  spv_i4 194 6 add id0 14 add id0 13 51
+  spv_i4 199 6 add id0 15 add id0 13 56
+  spv_i4 128 6 add id0 16 add id0 8 add id0 15
+  spv_i5 169 6 x_id add id0 10 add id0 14 add id0 1
+  spv_i5 169 6 y_id add id0 10 add id0 16 add id0 3
+end
+
+note Issue async 4x LDG.E.128 (2 A rows in %15, 2 B rows in %16) for tile blk_id (uses [id0..id0+50])
+fn emit_f16_prefetch id0 uint blk_id uint to void
+  spv_i4 196 6 id0 blk_id 51
+  spv_i4 128 6 add id0 1 120 id0
+  spv_i4 128 6 add id0 2 add id0 1 28
+  spv_i4 128 6 add id0 3 add id0 1 30
+  spv_i4 128 6 add id0 4 add id0 1 50
+
+  spv_i4 128 6 add id0 5 121 id0
+  spv_i4 128 6 add id0 6 add id0 5 28
+  spv_i4 128 6 add id0 7 add id0 5 30
+  spv_i4 128 6 add id0 8 add id0 5 50
+
+  spv_i4 128 6 add id0 9 127 id0
+  spv_i4 128 6 add id0 10 add id0 9 28
+  spv_i4 128 6 add id0 11 add id0 9 30
+  spv_i4 128 6 add id0 12 add id0 9 50
+
+  spv_i4 128 6 add id0 13 128 id0
+  spv_i4 128 6 add id0 14 add id0 13 28
+  spv_i4 128 6 add id0 15 add id0 13 30
+  spv_i4 128 6 add id0 16 add id0 13 50
+
+  spv_load_u32_a16 15 add id0 17 add id0 18 add id0 1
+  spv_load_u32     15 add id0 19 add id0 20 add id0 2
+  spv_load_u32     15 add id0 21 add id0 22 add id0 3
+  spv_load_u32     15 add id0 23 add id0 24 add id0 4
+
+  spv_load_u32_a16 15 add id0 25 add id0 26 add id0 5
+  spv_load_u32     15 add id0 27 add id0 28 add id0 6
+  spv_load_u32     15 add id0 29 add id0 30 add id0 7
+  spv_load_u32     15 add id0 31 add id0 32 add id0 8
+
+  spv_load_u32_a16 16 add id0 33 add id0 34 add id0 9
+  spv_load_u32     16 add id0 35 add id0 36 add id0 10
+  spv_load_u32     16 add id0 37 add id0 38 add id0 11
+  spv_load_u32     16 add id0 39 add id0 40 add id0 12
+
+  spv_load_u32_a16 16 add id0 41 add id0 42 add id0 13
+  spv_load_u32     16 add id0 43 add id0 44 add id0 14
+  spv_load_u32     16 add id0 45 add id0 46 add id0 15
+  spv_load_u32     16 add id0 47 add id0 48 add id0 16
+end
+
+note Direct-quad 4x STS.128 of prefetched A & B quads into ping-pong shA/shB (uses [id0..id0+11])
+fn emit_f16_store_buf id0 uint ld0 uint use_buf1 uint to void
+  shw0 = uint 134
+  shw1 = uint 135
+  if eq use_buf1 1
+    spv_i4 128 6 id0 134 60
+    spv_i4 128 6 add id0 1 135 60
+    shw0 = id0
+    shw1 = add id0 1
+  end
+  spv_i4 65 47 add id0 2 48 shw0
+  spv_sts128_wg add id0 3 add id0 2 add ld0 18 add ld0 20 add ld0 22 add ld0 24
+  spv_i4 65 47 add id0 4 48 shw1
+  spv_sts128_wg add id0 5 add id0 4 add ld0 26 add ld0 28 add ld0 30 add ld0 32
+  spv_i4 65 47 add id0 6 49 shw0
+  spv_sts128_wg add id0 7 add id0 6 add ld0 34 add ld0 36 add ld0 38 add ld0 40
+  spv_i4 65 47 add id0 8 49 shw1
+  spv_sts128_wg add id0 9 add id0 8 add ld0 42 add ld0 44 add ld0 46 add ld0 48
+end
+
+note Pure 12x LDSM.16.M88.4 + 32x HMMA.16816.F16.F16 step on const ping-pong buffer (uses [id0..id0+71])
+fn emit_f16_hmma_buf id0 uint use_buf1 uint to void
+  sa0 = uint 152
+  sa1 = uint 153
+  sb0 = uint 164
+  sb1 = uint 165
+  if eq use_buf1 1
+    spv_i4 128 6 id0 152 60
+    spv_i4 128 6 add id0 1 153 60
+    spv_i4 128 6 add id0 2 164 60
+    spv_i4 128 6 add id0 3 165 60
+    sa0 = id0
+    sa1 = add id0 1
+    sb0 = add id0 2
+    sb1 = add id0 3
+  end
+  spv_i4 128 6 add id0 4 sa0 35
+  spv_i4 128 6 add id0 5 sa1 35
+  spv_i4 128 6 add id0 6 sb0 35
+  spv_i4 128 6 add id0 7 sb0 62
+  spv_i4 128 6 add id0 8 sb0 63
+  spv_i4 128 6 add id0 9 sb1 35
+  spv_i4 128 6 add id0 10 sb1 62
+  spv_i4 128 6 add id0 11 sb1 63
+
+  spv_i4 65 47 add id0 12 48 sa0
+  spv_i4 65 47 add id0 13 48 add id0 4
+  spv_i4 65 47 add id0 14 49 sb0
+  spv_i4 65 47 add id0 15 49 add id0 6
+  spv_i4 65 47 add id0 16 49 add id0 7
+  spv_i4 65 47 add id0 17 49 add id0 8
+  spv_i4 65 47 add id0 18 48 sa1
+  spv_i4 65 47 add id0 19 48 add id0 5
+  spv_i4 65 47 add id0 20 49 sb1
+  spv_i4 65 47 add id0 21 49 add id0 9
+  spv_i4 65 47 add id0 22 49 add id0 10
+  spv_i4 65 47 add id0 23 49 add id0 11
+
+  spv_ldsm_m88_4 42 add id0 24 add id0 12
+  spv_ldsm_m88_4 42 add id0 25 add id0 13
+  spv_ldsm_m88_4 42 add id0 26 add id0 14
+  spv_ldsm_m88_4 42 add id0 27 add id0 15
+
+  spv_hmma_16816_f16 add id0 36 70 add id0 24 add id0 26 0 1
+  spv_hmma_16816_f16 add id0 37 70 add id0 24 add id0 26 1 1
+  spv_hmma_16816_f16 add id0 38 71 add id0 24 add id0 27 0 1
+  spv_hmma_16816_f16 add id0 39 71 add id0 24 add id0 27 1 1
+  spv_hmma_16816_f16 add id0 40 74 add id0 25 add id0 26 0 1
+  spv_hmma_16816_f16 add id0 41 74 add id0 25 add id0 26 1 1
+  spv_ldsm_m88_4 42 add id0 28 add id0 16
+  spv_hmma_16816_f16 add id0 42 75 add id0 25 add id0 27 0 1
+  spv_hmma_16816_f16 add id0 43 75 add id0 25 add id0 27 1 1
+  spv_ldsm_m88_4 42 add id0 29 add id0 17
+
+  spv_hmma_16816_f16 add id0 44 72 add id0 24 add id0 28 0 1
+  spv_hmma_16816_f16 add id0 45 72 add id0 24 add id0 28 1 1
+  spv_hmma_16816_f16 add id0 46 73 add id0 24 add id0 29 0 1
+  spv_hmma_16816_f16 add id0 47 73 add id0 24 add id0 29 1 0
+  spv_ldsm_m88_4 42 add id0 30 add id0 18
+  spv_ldsm_m88_4 42 add id0 32 add id0 20
+  spv_hmma_16816_f16 add id0 48 76 add id0 25 add id0 28 0 1
+  spv_hmma_16816_f16 add id0 49 76 add id0 25 add id0 28 1 1
+  spv_hmma_16816_f16 add id0 50 77 add id0 25 add id0 29 0 1
+  spv_hmma_16816_f16 add id0 51 77 add id0 25 add id0 29 1 0
+
+  spv_ldsm_m88_4 42 add id0 31 add id0 19
+  spv_ldsm_m88_4 42 add id0 33 add id0 21
+  spv_hmma_16816_f16 add id0 52 70 add id0 30 add id0 32 0 1
+  spv_hmma_16816_f16 add id0 53 70 add id0 30 add id0 32 1 1
+  spv_hmma_16816_f16 add id0 54 71 add id0 30 add id0 33 0 1
+  spv_hmma_16816_f16 add id0 55 71 add id0 30 add id0 33 1 1
+  spv_hmma_16816_f16 add id0 56 74 add id0 31 add id0 32 0 1
+  spv_hmma_16816_f16 add id0 57 74 add id0 31 add id0 32 1 1
+  spv_ldsm_m88_4 42 add id0 34 add id0 22
+  spv_hmma_16816_f16 add id0 58 75 add id0 31 add id0 33 0 1
+  spv_hmma_16816_f16 add id0 59 75 add id0 31 add id0 33 1 1
+  spv_ldsm_m88_4 42 add id0 35 add id0 23
+
+  spv_hmma_16816_f16 add id0 60 72 add id0 30 add id0 34 0 1
+  spv_hmma_16816_f16 add id0 61 72 add id0 30 add id0 34 1 1
+  spv_hmma_16816_f16 add id0 62 73 add id0 30 add id0 35 0 1
+  spv_hmma_16816_f16 add id0 63 73 add id0 30 add id0 35 1 0
+  spv_hmma_16816_f16 add id0 64 76 add id0 31 add id0 34 0 1
+  spv_hmma_16816_f16 add id0 65 76 add id0 31 add id0 34 1 1
+  spv_hmma_16816_f16 add id0 66 77 add id0 31 add id0 35 0 1
+  spv_hmma_16816_f16 add id0 67 77 add id0 31 add id0 35 1 0
+end
+
+note Interleaved K=32 Tensor Core + Prefetch step (uses [id0..id0+135])
+fn emit_f16_pipe_step id0 uint blk_id uint rd_buf1 uint to void
+  sa0 = uint 152
+  sa1 = uint 153
+  sb0 = uint 164
+  sb1 = uint 165
+  if eq rd_buf1 1
+    spv_i4 128 6 id0 152 60
+    spv_i4 128 6 add id0 1 153 60
+    spv_i4 128 6 add id0 2 164 60
+    spv_i4 128 6 add id0 3 165 60
+    sa0 = id0
+    sa1 = add id0 1
+    sb0 = add id0 2
+    sb1 = add id0 3
+  end
+  spv_i4 128 6 add id0 4 sa0 35
+  spv_i4 128 6 add id0 5 sa1 35
+  spv_i4 128 6 add id0 6 sb0 35
+  spv_i4 128 6 add id0 7 sb0 62
+  spv_i4 128 6 add id0 8 sb0 63
+  spv_i4 128 6 add id0 9 sb1 35
+  spv_i4 128 6 add id0 10 sb1 62
+  spv_i4 128 6 add id0 11 sb1 63
+
+  spv_i4 65 47 add id0 12 48 sa0
+  spv_i4 65 47 add id0 13 48 add id0 4
+  spv_i4 65 47 add id0 14 49 sb0
+  spv_i4 65 47 add id0 15 49 add id0 6
+
+  spv_ldsm_m88_4 42 add id0 24 add id0 12
+  spv_ldsm_m88_4 42 add id0 25 add id0 13
+  spv_ldsm_m88_4 42 add id0 26 add id0 14
+  spv_ldsm_m88_4 42 add id0 27 add id0 15
+
+  emit_f16_prefetch add id0 72 blk_id
+
+  spv_i4 65 47 add id0 16 49 add id0 7
+  spv_i4 65 47 add id0 17 49 add id0 8
+  spv_i4 65 47 add id0 18 48 sa1
+  spv_i4 65 47 add id0 19 48 add id0 5
+  spv_i4 65 47 add id0 20 49 sb1
+  spv_i4 65 47 add id0 21 49 add id0 9
+  spv_i4 65 47 add id0 22 49 add id0 10
+  spv_i4 65 47 add id0 23 49 add id0 11
+
+  spv_hmma_16816_f16 add id0 36 70 add id0 24 add id0 26 0 1
+  spv_hmma_16816_f16 add id0 37 70 add id0 24 add id0 26 1 1
+  spv_hmma_16816_f16 add id0 38 71 add id0 24 add id0 27 0 1
+  spv_hmma_16816_f16 add id0 39 71 add id0 24 add id0 27 1 1
+  spv_hmma_16816_f16 add id0 40 74 add id0 25 add id0 26 0 1
+  spv_hmma_16816_f16 add id0 41 74 add id0 25 add id0 26 1 1
+  spv_ldsm_m88_4 42 add id0 28 add id0 16
+  spv_hmma_16816_f16 add id0 42 75 add id0 25 add id0 27 0 1
+  spv_hmma_16816_f16 add id0 43 75 add id0 25 add id0 27 1 1
+  spv_ldsm_m88_4 42 add id0 29 add id0 17
+
+  spv_hmma_16816_f16 add id0 44 72 add id0 24 add id0 28 0 1
+  spv_hmma_16816_f16 add id0 45 72 add id0 24 add id0 28 1 1
+  spv_hmma_16816_f16 add id0 46 73 add id0 24 add id0 29 0 1
+  spv_hmma_16816_f16 add id0 47 73 add id0 24 add id0 29 1 0
+  spv_ldsm_m88_4 42 add id0 30 add id0 18
+  spv_ldsm_m88_4 42 add id0 32 add id0 20
+  spv_hmma_16816_f16 add id0 48 76 add id0 25 add id0 28 0 1
+  spv_hmma_16816_f16 add id0 49 76 add id0 25 add id0 28 1 1
+  spv_hmma_16816_f16 add id0 50 77 add id0 25 add id0 29 0 1
+  spv_hmma_16816_f16 add id0 51 77 add id0 25 add id0 29 1 0
+
+  spv_ldsm_m88_4 42 add id0 31 add id0 19
+  spv_ldsm_m88_4 42 add id0 33 add id0 21
+  spv_hmma_16816_f16 add id0 52 70 add id0 30 add id0 32 0 1
+  spv_hmma_16816_f16 add id0 53 70 add id0 30 add id0 32 1 1
+  spv_hmma_16816_f16 add id0 54 71 add id0 30 add id0 33 0 1
+  spv_hmma_16816_f16 add id0 55 71 add id0 30 add id0 33 1 1
+  spv_hmma_16816_f16 add id0 56 74 add id0 31 add id0 32 0 1
+  spv_hmma_16816_f16 add id0 57 74 add id0 31 add id0 32 1 1
+  spv_ldsm_m88_4 42 add id0 34 add id0 22
+  spv_hmma_16816_f16 add id0 58 75 add id0 31 add id0 33 0 1
+  spv_hmma_16816_f16 add id0 59 75 add id0 31 add id0 33 1 1
+  spv_ldsm_m88_4 42 add id0 35 add id0 23
+
+  spv_hmma_16816_f16 add id0 60 72 add id0 30 add id0 34 0 1
+  spv_hmma_16816_f16 add id0 61 72 add id0 30 add id0 34 1 1
+  spv_hmma_16816_f16 add id0 62 73 add id0 30 add id0 35 0 1
+  spv_hmma_16816_f16 add id0 63 73 add id0 30 add id0 35 1 0
+  spv_hmma_16816_f16 add id0 64 76 add id0 31 add id0 34 0 1
+  spv_hmma_16816_f16 add id0 65 76 add id0 31 add id0 34 1 1
+  spv_hmma_16816_f16 add id0 66 77 add id0 31 add id0 35 0 1
+  spv_hmma_16816_f16 add id0 67 77 add id0 31 add id0 35 1 0
+
+  emit_f16_store_buf add id0 124 add id0 72 sub uint 1 rd_buf1
+end
+
+note Emit one coalesced SMEM-staged epilogue pass (pass=0 -> quads 70..73, pass=1 -> quads 74..77)
+note Uses [id0..id0+119]: stages 4 quads into shA[4096], BAR.SYNC, then 16-iter 128B-coalesced STG.E!
+fn emit_f16_epilogue_pass id0 uint pass uint to void
+  q_base = uint 70
+  if eq pass 1
+    q_base = uint 74
+  end
+  spv_wg_barrier
+  note Write 4 quads (16 u32s/thread) into shA[sr0*64 + sc0 + cq*8 + {0,4}] and shA[sr8*64 + ...]
+  note sr0_base=%906, sr8_base=%907 (precomputed in %900 block!)
+  for cq uint 4
+    qb = add id0 mul cq 18
+    spv_i3 61 42 qb add q_base cq
+    spv_i4 81 6 add qb 1 qb 0
+    spv_i4 81 6 add qb 2 qb 1
+    spv_i4 81 6 add qb 3 qb 2
+    spv_i4 81 6 add qb 4 qb 3
+    if eq cq 0
+      spv_i4 65 47 add qb 10 48 906
+      spv_i2 62 add qb 10 add qb 1
+      spv_i4 65 47 add qb 11 48 907
+      spv_i2 62 add qb 11 add qb 2
+      spv_i4 128 6 add qb 12 906 51
+      spv_i4 128 6 add qb 13 907 51
+      spv_i4 65 47 add qb 14 48 add qb 12
+      spv_i2 62 add qb 14 add qb 3
+      spv_i4 65 47 add qb 15 48 add qb 13
+      spv_i2 62 add qb 15 add qb 4
+    end
+    if eq cq 1
+      spv_i4 128 6 add qb 6 906 55
+      spv_i4 128 6 add qb 7 907 55
+      spv_i4 65 47 add qb 10 48 add qb 6
+      spv_i2 62 add qb 10 add qb 1
+      spv_i4 65 47 add qb 11 48 add qb 7
+      spv_i2 62 add qb 11 add qb 2
+      spv_i4 128 6 add qb 12 add qb 6 51
+      spv_i4 128 6 add qb 13 add qb 7 51
+      spv_i4 65 47 add qb 14 48 add qb 12
+      spv_i2 62 add qb 14 add qb 3
+      spv_i4 65 47 add qb 15 48 add qb 13
+      spv_i2 62 add qb 15 add qb 4
+    end
+    if eq cq 2
+      spv_i4 128 6 add qb 6 906 29
+      spv_i4 128 6 add qb 7 907 29
+      spv_i4 65 47 add qb 10 48 add qb 6
+      spv_i2 62 add qb 10 add qb 1
+      spv_i4 65 47 add qb 11 48 add qb 7
+      spv_i2 62 add qb 11 add qb 2
+      spv_i4 128 6 add qb 12 add qb 6 51
+      spv_i4 128 6 add qb 13 add qb 7 51
+      spv_i4 65 47 add qb 14 48 add qb 12
+      spv_i2 62 add qb 14 add qb 3
+      spv_i4 65 47 add qb 15 48 add qb 13
+      spv_i2 62 add qb 15 add qb 4
+    end
+    if eq cq 3
+      spv_i4 128 6 add qb 6 906 67
+      spv_i4 128 6 add qb 7 907 67
+      spv_i4 65 47 add qb 10 48 add qb 6
+      spv_i2 62 add qb 10 add qb 1
+      spv_i4 65 47 add qb 11 48 add qb 7
+      spv_i2 62 add qb 11 add qb 2
+      spv_i4 128 6 add qb 12 add qb 6 51
+      spv_i4 128 6 add qb 13 add qb 7 51
+      spv_i4 65 47 add qb 14 48 add qb 12
+      spv_i2 62 add qb 14 add qb 3
+      spv_i4 65 47 add qb 15 48 add qb 13
+      spv_i2 62 add qb 15 add qb 4
+    end
+  end
+  spv_wg_barrier
+
+  note Coalesced 16-iter loop (s = 0..15): 64 threads/row -> 2x 128B full cache lines per row!
+  lb = add id0 80
+  spv_i2 62 78 27
+  spv_i1 249 lb
+  spv_i1 248 lb
+  spv_i3 246 add lb 25 add lb 22 0
+  spv_i1 249 add lb 1
+  spv_i1 248 add lb 1
+  spv_i3 61 6 add lb 2 78
+  spv_i4 176 9 add lb 3 add lb 2 29
+  spv_i3 250 add lb 3 add lb 4 add lb 25
+
+  spv_i1 248 add lb 4
+  note r_loc = eRowBase (%910) + (s << 2)
+  spv_i4 196 6 add lb 5 add lb 2 30
+  spv_i4 128 6 add lb 6 910 add lb 5
+  note sh_idx = (r_loc << 6) + eCol (%911)
+  spv_i4 196 6 add lb 7 add lb 6 53
+  spv_i4 128 6 add lb 8 add lb 7 911
+  spv_i4 65 47 add lb 9 48 add lb 8
+  spv_i3 61 6 add lb 10 add lb 9
+  note gRow = wgY*128 (%912) + ((r_loc>>4)<<5) + (r_loc&15) + pass*16
+  spv_i4 194 6 add lb 11 add lb 6 51
+  spv_i4 196 6 add lb 12 add lb 11 52
+  spv_i4 199 6 add lb 13 add lb 6 56
+  spv_i4 128 6 add lb 14 add lb 12 add lb 13
+  if eq pass 0
+    spv_i4 128 6 add lb 15 912 add lb 14
+  else
+    spv_i4 128 6 add lb 15 913 add lb 14
+  end
+  note c_idx = offC_col (%914) + gRow * Np (%167)
+  spv_i4 132 6 add lb 16 add lb 15 167
+  spv_i4 128 6 add lb 17 914 add lb 16
+  spv_store_u32 15 add lb 18 add lb 17 add lb 10
+  spv_i1 249 add lb 22
+
+  spv_i1 248 add lb 22
+  spv_i4 128 6 add lb 23 add lb 2 28
+  spv_i2 62 78 add lb 23
+  spv_i1 249 lb
+
+  spv_i1 248 add lb 25
+end
+
+fn emit_hmma_f16_gemm_spv to ulong
+  spv_preamble 1280 256 1 1
+  spv_i3 23 42 6 4
+  spv_i3 32 43 7 42
+  spv_i3 43 6 44 4096
+  spv_i3 28 45 6 44
+  spv_i3 32 46 4 45
+  spv_i3 32 47 4 6
+  spv_i3 59 46 48 4
+  spv_i3 59 46 49 4
+
+  spv_i3 43 6 50 3
+  spv_i3 43 6 51 4
+  spv_i3 43 6 52 5
+  spv_i3 43 6 53 6
+  spv_i3 43 6 54 7
+  spv_i3 43 6 55 8
+  spv_i3 43 6 56 15
+  spv_i3 43 6 57 31
+  spv_i3 43 6 58 64
+  spv_i3 43 6 59 128
+  spv_i3 43 6 60 2048
+  spv_i3 43 6 61 1024
+  spv_i3 43 6 62 512
+  spv_i3 43 6 63 768
+  spv_i3 43 6 64 0xfffffff0
+  spv_i3 43 6 65 127
+  spv_i3 43 6 66 63
+  spv_i3 43 6 67 24
+
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  for a uint 8
+    spv_i3 59 43 add uint 70 a 7
+  end
+  spv_i3 59 38 78 7
+
+  note Load pc[0..5]: M=%91, N=%93, Kp=%95, offA=%97, offB=%99, offC=%101
+  spv_load_pc 90 91 27
+  spv_load_pc 92 93 28
+  spv_load_pc 94 95 30
+  spv_load_pc 96 97 50
+  spv_load_pc 98 99 51
+  spv_load_pc 100 101 52
+
+  for a uint 8
+    spv_quad_zero add uint 80 a add uint 70 a
+  end
+
+  note L2-swizzled wgX=%108, wgY=%109, tid=%105
+  emit_f16_swz_wg 170 91 93 108 109
+  spv_i4 65 24 104 33 27
+  spv_i3 61 6 105 104
+
+  note Writer invariants: wRow=tid>>2 (%110), wCol4=tid&3 (%111), wColWord=wCol4<<2 (%112)
+  spv_i4 194 6 110 105 30
+  spv_i4 199 6 111 105 50
+  spv_i4 196 6 112 111 30
+  spv_i4 196 6 113 109 54
+  spv_i4 128 6 114 113 110
+  spv_i4 132 6 115 114 95
+  spv_i4 128 6 116 97 115
+  spv_i4 128 6 120 116 112
+  spv_i4 196 6 117 95 53
+  spv_i4 128 6 121 120 117
+
+  spv_i4 196 6 122 108 54
+  spv_i4 128 6 123 122 110
+  spv_i4 132 6 124 123 95
+  spv_i4 128 6 125 99 124
+  spv_i4 128 6 127 125 112
+  spv_i4 128 6 128 127 117
+
+  spv_i4 194 6 129 110 28
+  spv_i4 199 6 130 129 50
+  spv_i4 198 6 131 111 130
+  spv_i4 196 6 132 110 51
+  spv_i4 196 6 133 131 30
+  spv_i4 128 6 134 132 133
+  spv_i4 128 6 135 134 61
+
+  note XOR-swizzled LDSM reader offsets: shA_k0=%152, shA_k8=%153, shB_k0=%164, shB_k8=%165
+  spv_i4 194 6 140 105 52
+  spv_i4 199 6 141 105 57
+  spv_i4 194 6 142 140 28
+  spv_i4 199 6 143 140 28
+  spv_i4 196 6 144 142 52
+  spv_i4 199 6 145 141 56
+  spv_i4 128 6 146 144 145
+  spv_i4 194 6 147 141 51
+  spv_i4 194 6 148 146 28
+  spv_i4 199 6 149 148 50
+  spv_i4 198 6 150 147 149
+  spv_i4 196 6 151 146 51
+  spv_i4 196 6 154 150 30
+  spv_i4 128 6 152 151 154
+  spv_i4 198 6 153 152 55
+
+  spv_i4 196 6 155 143 53
+  spv_i4 199 6 156 141 54
+  spv_i4 196 6 157 147 50
+  spv_i4 128 6 158 155 156
+  spv_i4 128 6 159 158 157
+  spv_i4 194 6 160 141 50
+  spv_i4 199 6 161 160 28
+  spv_i4 194 6 162 156 28
+  spv_i4 198 6 163 161 162
+  spv_i4 196 6 168 159 51
+  spv_i4 196 6 169 163 30
+  spv_i4 128 6 164 168 169
+  spv_i4 198 6 165 164 55
+
+  note nFull = Kp >> 4 (%166), Np = N >> 1 (%167)
+  spv_i4 194 6 166 95 51
+  spv_i4 194 6 167 93 28
+
+  note Prologue: prefetch tile 0 -> store buf0 -> BAR.SYNC
+  emit_f16_prefetch 200 27
+  emit_f16_store_buf 255 200 0
+  spv_wg_barrier
+  spv_i2 62 78 28
+  spv_i1 249 270
+
+  note Main 2x unrolled software-pipelined loop: while (blk + 1 < nFull)
+  spv_i1 248 270
+  spv_i3 246 585 580 0
+  spv_i1 249 271
+  spv_i1 248 271
+  spv_i3 61 6 272 78
+  spv_i4 128 6 273 272 28
+  spv_i4 176 9 274 273 166
+  spv_i3 250 274 275 585
+
+  spv_i1 248 275
+  emit_f16_pipe_step 280 272 0
+  spv_wg_barrier
+  emit_f16_pipe_step 430 273 1
+  spv_wg_barrier
+  spv_i1 249 580
+
+  spv_i1 248 580
+  spv_i4 128 6 581 272 30
+  spv_i2 62 78 581
+  spv_i1 249 270
+
+  note Epilogue drain: if (blk < nFull) -> 1 odd step + drain buf1, else drain buf0
+  spv_i1 248 585
+  spv_i3 61 6 586 78
+  spv_i4 176 9 587 586 166
+  spv_i2 247 900 0
+  spv_i3 250 587 590 820
+
+  spv_i1 248 590
+  emit_f16_pipe_step 595 586 0
+  spv_wg_barrier
+  emit_f16_hmma_buf 740 1
+  spv_i1 249 900
+
+  spv_i1 248 820
+  emit_f16_hmma_buf 825 0
+  spv_i1 249 900
+
+  note Coalesced SMEM-staged 2-pass epilogue (shA[4096] = 64 rows x 64 u32 pairs)
+  spv_i1 248 900
+  note g = lane>>2 (%901), t = lane&3 (%902)
+  note sr0 = (wy<<4) + g (%904), sc0 = (wx<<5) + t (%905)
+  note sr0_base = (sr0<<6) + sc0 (%906), sr8_base = sr0_base + 512 (%907)
+  spv_i4 194 6 901 141 30
+  spv_i4 199 6 902 141 50
+  spv_i4 196 6 903 142 51
+  spv_i4 128 6 904 903 901
+  spv_i4 196 6 908 143 52
+  spv_i4 128 6 905 908 902
+  spv_i4 196 6 909 904 53
+  spv_i4 128 6 906 909 905
+  spv_i4 128 6 907 906 62
+
+  note Coalesced reader invariants: eRowBase=tid>>6 (%910), eCol=tid&63 (%911)
+  note wgRow0 = wgY<<7 (%912), wgRow16 = wgRow0+16 (%913), offC_col = offC + (wgX<<6) + eCol (%914)
+  spv_i4 194 6 910 105 53
+  spv_i4 199 6 911 105 66
+  spv_i4 196 6 912 109 54
+  spv_i4 128 6 913 912 29
+  spv_i4 196 6 915 108 53
+  spv_i4 128 6 916 101 915
+  spv_i4 128 6 914 916 911
+
+  emit_f16_epilogue_pass 920 0
+  emit_f16_epilogue_pass 1060 1
+
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+note Upload n_u32 u32s from src to VRAM buf at byte offset dst_off
+fn hf_upload_u32 buf ulong dst_off ulong src view uint * n_u32 ulong to bool
+  base = get vkState 14
+  stg = add base 16384
+  off = ulong 0
+  while lt off n_u32 bound 64
+    rem_u = sub n_u32 off
+    cnt = rem_u
+    if gt cnt 8192
+      cnt = ulong 8192
+    end
+    for i ulong cnt bound 8192
+      vk_w32 add 16384 mul i 4 get src add off i
+    end
+    if not vk_upload buf add dst_off mul off 4 stg mul cnt 4
+      ret false
+    end
+    off = add off cnt
+  end
+  ret true
+end
+
+note Download n_u32 u32s from VRAM WORK at byte offset src_off into hfHostC
+fn hf_download_c src_off ulong n_u32 ulong to bool
+  base = get vkState 14
+  stg = add base 16384
+  off = ulong 0
+  while lt off n_u32 bound 64
+    rem_u = sub n_u32 off
+    cnt = rem_u
+    if gt cnt 8192
+      cnt = ulong 8192
+    end
+    if not vk_download stg VK_BUF_WORK add src_off mul off 4 mul cnt 4
+      ret false
+    end
+    for i ulong cnt bound 8192
+      put hfHostC add off i vk_r32 add 16384 mul i 4
+    end
+    off = add off cnt
+  end
+  ret true
+end
+
+note Run 256x256x256 HMMA.16816.F16.F16 GEMM and return max_abs_err vs hfRefC
+fn hf_run_256 pipe ulong kp_override uint to f32
+  vk_w32 3072 256
+  vk_w32 3076 256
+  vk_w32 3080 kp_override
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 32768
+  if not vk_cmd_begin
+    hf_die 20
+  end
+  vk_cmd_dispatch pipe 3072 24 2 2 1
+  if not vk_cmd_submit_wait
+    hf_die 21
+  end
+  if not hf_download_c 131072 32768
+    hf_die 22
+  end
+  max_err = 0.0f32
+  for i ulong 32768 bound 32768
+    w = get hfHostC i
+    v0 = hf_f16_to_f32 and w 65535
+    v1 = hf_f16_to_f32 shr w 16
+    e0 = sub v0 get hfRefC mul i 2
+    if lt e0 0.0f32
+      e0 = sub 0.0f32 e0
+    end
+    e1 = sub v1 get hfRefC add mul i 2 1
+    if lt e1 0.0f32
+      e1 = sub 0.0f32 e1
+    end
+    if gt e0 max_err
+      max_err = e0
+    end
+    if gt e1 max_err
+      max_err = e1
+    end
+  end
+  ret max_err
+end
+
+fn main to int
+  note Init GPU: 96 MiB WORK, 64 MiB WT, 1 MiB LORA, 4 MiB STAGE (holds 4096x4096x8192 FP16!)
+  if not vk_init 100663296 67108864 1048576 4194304
+    hf_die 1
+  end
+
+  spv_sz = emit_hmma_f16_gemm_spv
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    hf_die 2
+  end
+  regs_used = ulong get adaPipeRegs sub pipe 1
+  smem_used = ulong get adaPipeSmem sub pipe 1
+
+  note Fill 256x256 FP16 matrices A, B with exact small binary fractions
+  for r ulong 256 bound 256
+    for c2 ulong 128 bound 128
+      k0 = mul c2 2
+      k1 = add k0 1
+      sa0 = rem add mul r 7 mul k0 13 6
+      sa1 = rem add mul r 7 mul k1 13 6
+      sb0 = rem add mul r 11 mul k0 5 6
+      sb1 = rem add mul r 11 mul k1 5 6
+      fa0 = sub mul f32 sa0 0.125f32 0.25f32
+      fa1 = sub mul f32 sa1 0.125f32 0.25f32
+      fb0 = sub mul f32 sb0 0.125f32 0.25f32
+      fb1 = sub mul f32 sb1 0.125f32 0.25f32
+      ha0 = hf_f32_to_f16 fa0
+      ha1 = hf_f32_to_f16 fa1
+      hb0 = hf_f32_to_f16 fb0
+      hb1 = hf_f32_to_f16 fb1
+      idx = add mul r 128 c2
+      put hfHostA idx or ha0 shl ha1 16
+      put hfHostB idx or hb0 shl hb1 16
+    end
+  end
+
+  note Compute exact CPU reference C[r, c] = sum_k A[r, k] * B[c, k]
+  for r ulong 256 bound 256
+    for c ulong 256 bound 256
+      acc = 0.0f32
+      for k2 ulong 128 bound 128
+        wa = get hfHostA add mul r 128 k2
+        wb = get hfHostB add mul c 128 k2
+        a0 = hf_f16_to_f32 and wa 65535
+        a1 = hf_f16_to_f32 shr wa 16
+        b0 = hf_f16_to_f32 and wb 65535
+        b1 = hf_f16_to_f32 shr wb 16
+        acc = add acc add mul a0 b0 mul a1 b1
+      end
+      put hfRefC add mul r 256 c acc
+    end
+  end
+
+  if not hf_upload_u32 VK_BUF_WORK 0 hfHostA 32768
+    hf_die 3
+  end
+  if not hf_upload_u32 VK_BUF_WT 0 hfHostB 32768
+    hf_die 4
+  end
+
+  note 1. Positive correctness verification on 256x256x256
+  max_err = hf_run_256 pipe 128
+  if ge max_err 0.05f32
+    hf_die 5
+  end
+
+  note 2. 5 Fail-Closed Negative-Control Mutants
+  mut_pass = ulong 0
+
+  note Mutant 1: Corrupt A[0, 0] (+4.0) -> must fail tolerance
+  orig_a0 = get hfHostA 0
+  put hfHostA 0 or hf_f32_to_f16 4.0f32 and orig_a0 0xffff0000
+  if not hf_upload_u32 VK_BUF_WORK 0 hfHostA 32768
+    hf_die 10
+  end
+  e_m1 = hf_run_256 pipe 128
+  if lt e_m1 0.05f32
+    hf_die 11
+  end
+  mut_pass = add mut_pass 1
+  put hfHostA 0 orig_a0
+  if not hf_upload_u32 VK_BUF_WORK 0 hfHostA 32768
+    hf_die 12
+  end
+
+  note Mutant 2: Corrupt B[0, 0] (-4.0) -> must fail tolerance
+  orig_b0 = get hfHostB 0
+  put hfHostB 0 or hf_f32_to_f16 -4.0f32 and orig_b0 0xffff0000
+  if not hf_upload_u32 VK_BUF_WT 0 hfHostB 32768
+    hf_die 13
+  end
+  e_m2 = hf_run_256 pipe 128
+  if lt e_m2 0.05f32
+    hf_die 14
+  end
+  mut_pass = add mut_pass 1
+  put hfHostB 0 orig_b0
+  if not hf_upload_u32 VK_BUF_WT 0 hfHostB 32768
+    hf_die 15
+  end
+
+  note Mutant 3: Wrong K_pairs (64 instead of 128) -> must fail tolerance
+  e_m3 = hf_run_256 pipe 64
+  if lt e_m3 0.05f32
+    hf_die 16
+  end
+  mut_pass = add mut_pass 1
+
+  note Mutant 4: Tampered output element C[0, 0] -> must fail tolerance
+  e_base = hf_run_256 pipe 128
+  if ge e_base 0.05f32
+    hf_die 17
+  end
+  put hfHostC 0 xor get hfHostC 0 0x4000
+  v_tamp = hf_f16_to_f32 and get hfHostC 0 65535
+  e_m4 = sub v_tamp get hfRefC 0
+  if lt e_m4 0.0f32
+    e_m4 = sub 0.0f32 e_m4
+  end
+  if lt e_m4 0.05f32
+    hf_die 18
+  end
+  mut_pass = add mut_pass 1
+
+  note Mutant 5: Invalid zero-grid dispatch (gx=0) -> adaDispErr must trigger fail-closed
+  put adaDispErr 0 0
+  vk_cmd_dispatch pipe 3072 24 0 2 1
+  if eq get adaDispErr 0 0
+    hf_die 19
+  end
+  put adaDispErr 0 0
+  mut_pass = add mut_pass 1
+
+  note 3. Live RTX 4090 4096x4096x4096 Throughput Benchmark
+  note    A [4096x4096 FP16] = 32 MiB @ WORK+0, C [4096x4096 FP16] = 32 MiB @ WORK+32MiB (u32 off 8388608)
+  note    B [4096x4096 FP16] = 32 MiB @ WT+0; grid = 32x32x1 CTAs (1024 CTAs = 8 waves/SM on 128 SMs)
+  vk_w32 3072 4096
+  vk_w32 3076 4096
+  vk_w32 3080 2048
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 8388608
+
+  note Warmup: 1000 dispatches (20 batches x 50) to lock P0 boost clocks (2745+ MHz)!
+  for wb ulong 20 bound 20
+    if not vk_cmd_begin
+      hf_die 30
+    end
+    for wi ulong 50 bound 50
+      put adaNextNoBar 0 1
+      vk_cmd_dispatch pipe 3072 24 32 32 1
+    end
+    if not vk_cmd_submit_wait
+      hf_die 31
+    end
+  end
+
+  note Timed run: 200 dispatches (4 batches x 50)
+  t0 = monons
+  for tb ulong 4 bound 4
+    if not vk_cmd_begin
+      hf_die 32
+    end
+    for ti ulong 50 bound 50
+      put adaNextNoBar 0 1
+      vk_cmd_dispatch pipe 3072 24 32 32 1
+    end
+    if not vk_cmd_submit_wait
+      hf_die 33
+    end
+  end
+  t1 = monons
+  dt_ns = sub ulong t1 ulong t0
+  if eq dt_ns 0
+    hf_die 34
+  end
+
+  note FLOPs = 2 * 4096^3 * 200 = 27,487,790,694,400 FLOPs
+  tot_flops = f64 27487790694400.0
+  tflops = div tot_flops mul f64 dt_ns 1000.0
+  avg_us = div dt_ns 200000
+
+  note Must strictly exceed AD102 FP32-accum 165.15 TF ceiling!
+  if le tflops 165.15
+    ign_p = write 1 hfMidTf 0 len hfMidTf
+    hf_write_f64_2 tflops
+    ign_u = write 1 hfMidUs 0 len hfMidUs
+    hf_write_ulong avg_us
+    ign_r = write 1 hfMidRegs 0 len hfMidRegs
+    hf_write_ulong regs_used
+    ign_s = write 1 hfMidSmem 0 len hfMidSmem
+    hf_write_ulong smem_used
+    ign_n = write 1 hfNl 0 1
+    hf_die 35
+  end
+
+  note 4. Live RTX 4090 4096x4096x8192 Deep-K Throughput Benchmark (100 dispatches)
+  vk_w32 3072 4096
+  vk_w32 3076 4096
+  vk_w32 3080 4096
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 16777216
+  t2 = monons
+  for tb2 ulong 2 bound 2
+    if not vk_cmd_begin
+      hf_die 36
+    end
+    for ti2 ulong 50 bound 50
+      put adaNextNoBar 0 1
+      vk_cmd_dispatch pipe 3072 24 32 32 1
+    end
+    if not vk_cmd_submit_wait
+      hf_die 37
+    end
+  end
+  t3 = monons
+  dt8_ns = sub ulong t3 ulong t2
+  if eq dt8_ns 0
+    hf_die 38
+  end
+  tflops8 = div f64 27487790694400.0 mul f64 dt8_ns 1000.0
+  avg8_us = div dt8_ns 100000
+  if le tflops8 165.15
+    hf_die 39
+  end
+
+  ign_ok = write 1 hfPassPre 0 len hfPassPre
+  hf_write_f32_4 max_err
+  ign_tf = write 1 hfMidTf 0 len hfMidTf
+  hf_write_f64_2 tflops
+  ign_us = write 1 hfMidUs 0 len hfMidUs
+  hf_write_ulong avg_us
+  ign_tf8 = write 1 hfMidTf8 0 len hfMidTf8
+  hf_write_f64_2 tflops8
+  ign_us8 = write 1 hfMidUs8 0 len hfMidUs8
+  hf_write_ulong avg8_us
+  ign_rg = write 1 hfMidRegs 0 len hfMidRegs
+  hf_write_ulong regs_used
+  ign_sm = write 1 hfMidSmem 0 len hfMidSmem
+  hf_write_ulong smem_used
+  ign_mt = write 1 hfMidMut 0 len hfMidMut
+  hf_write_ulong mut_pass
+  ign_xd = write 1 hfMidXid 0 len hfMidXid
+  ret 0
+end

@@ -209,7 +209,7 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
             put scUnpackSrc rid get scW add pos 5
           end
         end
-        if and eq op 12 and ge get scW add pos 4 203 le get scW add pos 4 212
+        if and eq op 12 or and ge get scW add pos 4 203 le get scW add pos 4 212 and ge get scW add pos 4 214 le get scW add pos 4 217
           put scHasHmma 0 1
         end
         if and eq op 12 eq get scW add pos 4 213
@@ -796,7 +796,7 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
         if eq ext_c 210
           sc_touch_var get scW add p 5 62 idx
         end
-        if or and ge ext_c 206 le ext_c 209 eq ext_c 211
+        if or and ge ext_c 206 le ext_c 209 or eq ext_c 211 and ge ext_c 214 le ext_c 217
           sc_touch_var get scW add p 5 61 idx
         end
         if ge wc 6
@@ -2523,6 +2523,21 @@ fn ada_compile_spv spv_off ulong spv_sz ulong to bool
               ru_h = uint 1
             end
             sc_hmma_16816 rd_h ra_h add rb_h mul bh_h 2 ru_h
+            sc_kill_op s1 idx
+            sc_kill_op s2 idx
+          end
+          if and ge ext 214 le ext 217
+            s1 = get scW add p 6
+            s2 = get scW add p 7
+            rd_h = sc_ensure_var_reg s0
+            ra_h = get scReg ulong s1
+            rb_h = get scReg ulong s2
+            bh_h = and sub ext 214 1
+            ru_h = uint 0
+            if le ext 215
+              ru_h = uint 1
+            end
+            sc_hmma_16816_f16 add rd_h mul bh_h 2 ra_h add rb_h mul bh_h 2 ru_h
             sc_kill_op s1 idx
             sc_kill_op s2 idx
           end

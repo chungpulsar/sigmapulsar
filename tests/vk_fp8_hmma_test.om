@@ -1,0 +1,756 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Direct SM_89 Tensor-Core HMMA.16816.F32.BF16 OCP FP8 (E4M3FN) Live RTX 4090 Test.
+note Verifies:
+note   1. Exact numerical parity of emit_fp8_e4m3_hmma vs CPU fp8_e4m3_decode_f32 reference
+note      AND scalar emit_fp8_e4m3_gemm at M=64,N=64,K=128 (all 254 finite E4M3FN codes + subnormals)
+note      and non-aligned M=77,N=93,K=128 (OOB clamping & bounds-safe epilogue).
+note   2. Live RTX 4090 benchmark (with warmup) comparing scalar vs HMMA at 512x512x512 and 2048x2048x2048
+note      (us, speedup x, TFLOPs, max_abs_err, ZERO_XID).
+note   3. 4 fail-closed negative-control mutants: corrupt scale, flipped E4M3 byte, wrong dims, tampered output.
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note                 sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, fp8_nvfp4.om, spv_fp8.om.
+
+text fhtHdr     "=== PURE-OMEGA RTX 4090 HMMA FP8 (E4M3FN) GEMM TEST & BENCH ===\n"
+text fhtPar64   "  parity 64x64x128:   max_err_cpu="
+text fhtParSc   " max_err_scalar="
+text fhtParUn   "  parity 77x93x128:   max_err_cpu="
+text fhtB512    "  bench  512x512x512:   scalar_us="
+text fhtB2048   "  bench  2048x2048x2048: scalar_us="
+text fhtMidHm   " hmma_us="
+text fhtMidSp   " speedup="
+text fhtMidX    "x hmma_tflops="
+text fhtMidErr  " max_err="
+text fhtMutOk   "  mutants: 4/4 FAIL_CLOSED (corrupt_scale, flipped_e4m3, wrong_dims, tampered_out)\n"
+text fhtPass    "PURE_OMEGA_VK_FP8_HMMA PASS ZERO_XID\n"
+text fhtFail    "PURE_OMEGA_VK_FP8_HMMA FAIL step="
+text fhtNl      "\n"
+
+global fhtA     f32 16384
+global fhtB     uchar 16384
+global fhtS     f32 2048
+global fhtCScal f32 16384
+global fhtCHmma f32 16384
+global fhtNum   uchar 32
+
+fn fht_p s view uchar * to void
+  ign = write 1 s 0 len s
+end
+
+fn fht_u v ulong to void
+  if eq v 0
+    put fhtNum 0 48
+    ign0 = write 1 fhtNum 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put fhtNum n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n bound 32
+    ign1 = write 1 fhtNum sub sub n 1 i 1
+  end
+end
+
+fn fht_f32_dec val f32 digits ulong to void
+  v = f64 val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  fht_u whole
+  put fhtNum 0 46
+  ign0 = write 1 fhtNum 0 1
+  frac = sub v f64 whole
+  scale = f64 1.0
+  for d ulong digits bound 8
+    scale = mul scale f64 10.0
+  end
+  scaled = ulong add mul frac scale f64 0.5
+  lim = ulong scale
+  if ge scaled lim
+    scaled = sub lim 1
+  end
+  divv = div lim 10
+  remv = scaled
+  for i ulong digits bound 8
+    dig = div remv divv
+    remv = rem remv divv
+    put fhtNum i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign1 = write 1 fhtNum 0 digits
+end
+
+fn fht_die code ulong to void
+  fht_p fhtFail
+  fht_u code
+  fht_p fhtNl
+  exit 1
+end
+
+fn fht_is_bad x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn fht_abs x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+fn fht_valid_hmma_dims M ulong N ulong K ulong to bool
+  if or eq M 0 eq N 0
+    ret false
+  end
+  if or eq K 0 ne rem K 32 0
+    ret false
+  end
+  ret true
+end
+
+fn fht_cpu_ref r ulong c ulong K ulong to f32
+  acc = 0.0f32
+  rowA = mul r K
+  rowB = mul c K
+  for k ulong K bound 256
+    a = get fhtA add rowA k
+    w = fp8_e4m3_decode_f32 get fhtB add rowB k
+    acc = add acc mul a w
+  end
+  ret mul acc get fhtS c
+end
+
+fn fht_check_parity a view f32 * b view f32 * n ulong tol f32 to bool
+  for i ulong n bound 16384
+    va = get a i
+    vb = get b i
+    if fht_is_bad va
+      ret false
+    end
+    if fht_is_bad vb
+      ret false
+    end
+    if gt fht_abs sub va vb tol
+      ret false
+    end
+  end
+  ret true
+end
+
+fn fht_upload_f32_small buf ulong dst_bytes ulong src view f32 * n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 8
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint get src add pos i
+    end
+    if not vk_upload buf add dst_bytes mul pos 4 stg mul ch 4
+      ret false
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn fht_upload_u8_small buf ulong dst_bytes ulong src view uchar * n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 8
+    ch = sub n pos
+    if gt ch 32768
+      ch = ulong 32768
+    end
+    for i ulong ch bound 32768
+      put vkIo add 16384 i get src add pos i
+    end
+    if not vk_upload buf add dst_bytes pos stg ch
+      ret false
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn fht_download_f32_small dst_sel ulong src_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 8
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    if not vk_download stg VK_BUF_WORK add src_bytes mul pos 4 mul ch 4
+      ret false
+    end
+    for i ulong ch bound 8192
+      v = bitcast f32 vk_r32 add 16384 mul i 4
+      if eq dst_sel 0
+        put fhtCScal add pos i v
+      else
+        put fhtCHmma add pos i v
+      end
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn fht_dispatch pipe ulong is_hmma ulong M ulong N ulong K ulong offS ulong offC ulong to bool
+  if ne is_hmma 0
+    if not fht_valid_hmma_dims M N K
+      ret false
+    end
+  end
+  vk_w32 3072 uint M
+  vk_w32 3076 uint N
+  vk_w32 3080 uint div K 4
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 uint offS
+  vk_w32 3096 uint offC
+  if not vk_cmd_begin
+    ret false
+  end
+  if ne is_hmma 0
+    vk_cmd_dispatch pipe 3072 SPVFP8_PC_BYTES div add N 63 64 div add M 63 64 1
+  else
+    vk_cmd_dispatch pipe 3072 SPVFP8_PC_BYTES div add N 15 16 div add M 15 16 1
+  end
+  ret vk_cmd_submit_wait
+end
+
+note Populate deterministic large matrices directly into GPU VRAM in 32 KiB chunks.
+note Uses exact dyadic BF16-representable values in A and valid E4M3FN bytes in B.
+fn fht_upload_large M ulong N ulong K ulong stg ulong to bool
+  note A[M, K] f32 -> WORK[0]
+  aElems = mul M K
+  pos = ulong 0
+  while lt pos aElems bound 1024
+    ch = sub aElems pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      idx = add pos i
+      v = sub long rem add mul idx 13 7 17 8
+      if eq v 0
+        v = long 1
+      end
+      fv = mul f32 v 0.03125f32
+      vk_w32 add 16384 mul i 4 bitcast uint fv
+    end
+    if not vk_upload VK_BUF_WORK mul pos 4 stg mul ch 4
+      ret false
+    end
+    pos = add pos ch
+  end
+
+  note B[N, K] packed E4M3FN -> WT[0]
+  bBytes = mul N K
+  pos = ulong 0
+  while lt pos bBytes bound 256
+    ch = sub bBytes pos
+    if gt ch 32768
+      ch = ulong 32768
+    end
+    for i ulong ch bound 32768
+      idx = add pos i
+      note Pick well-scaled finite E4M3FN codes (exponents 3..8, sign alternating)
+      mag = add 24 rem add mul idx 11 5 48
+      sgn = shl and idx 1 7
+      put vkIo add 16384 i uchar or sgn mag
+    end
+    if not vk_upload VK_BUF_WT pos stg ch
+      ret false
+    end
+    pos = add pos ch
+  end
+
+  note S[N] f32 -> WT[bBytes] (u32 offset bBytes / 4)
+  for c ulong N bound 2048
+    sv = sub long rem add mul c 7 3 13 6
+    if eq sv 0
+      sv = long 2
+    end
+    vk_w32 add 16384 mul c 4 bitcast uint mul f32 sv 0.0625f32
+  end
+  ret vk_upload VK_BUF_WT bBytes stg mul N 4
+end
+
+note Run warmup + timed benchmark for scalar & HMMA at M x M x M and compare outputs.
+fn fht_run_bench p_scal ulong p_hmma ulong dim ulong iters ulong stg ulong err_base ulong to void
+  M = dim
+  N = dim
+  K = dim
+  if not fht_upload_large M N K stg
+    fht_die add err_base 1
+  end
+  offS = div mul N K 4
+  offC_sc = mul M K
+  offC_hm = add offC_sc mul M N
+
+  note Warmup HMMA (5 runs) to lock P0 boost clocks
+  for w ulong 5 bound 5
+    if not fht_dispatch p_hmma 1 M N K offS offC_hm
+      fht_die add err_base 2
+    end
+  end
+
+  note Time HMMA (batched command buffer to measure steady-state GPU kernel time)
+  vk_w32 3072 uint M
+  vk_w32 3076 uint N
+  vk_w32 3080 uint div K 4
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 uint offS
+  vk_w32 3096 uint offC_hm
+  t0 = monons
+  if not vk_cmd_begin
+    fht_die add err_base 3
+  end
+  for it ulong iters bound 64
+    vk_cmd_dispatch p_hmma 3072 SPVFP8_PC_BYTES div add N 63 64 div add M 63 64 1
+  end
+  if not vk_cmd_submit_wait
+    fht_die add err_base 3
+  end
+  t1 = monons
+  hmma_ns = div sub ulong t1 ulong t0 iters
+  hmma_us = div hmma_ns 1000
+  if eq hmma_us 0
+    hmma_us = ulong 1
+  end
+
+  note Warmup scalar (2 runs) & time scalar (batched command buffer)
+  for w ulong 2 bound 2
+    if not fht_dispatch p_scal 0 M N K offS offC_sc
+      fht_die add err_base 4
+    end
+  end
+  sc_iters = iters
+  if gt M 1024
+    sc_iters = ulong 3
+  end
+  vk_w32 3072 uint M
+  vk_w32 3076 uint N
+  vk_w32 3080 uint div K 4
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 uint offS
+  vk_w32 3096 uint offC_sc
+  t2 = monons
+  if not vk_cmd_begin
+    fht_die add err_base 5
+  end
+  for it ulong sc_iters bound 64
+    vk_cmd_dispatch p_scal 3072 SPVFP8_PC_BYTES div add N 15 16 div add M 15 16 1
+  end
+  if not vk_cmd_submit_wait
+    fht_die add err_base 5
+  end
+  t3 = monons
+  scal_ns = div sub ulong t3 ulong t2 sc_iters
+  scal_us = div scal_ns 1000
+  if eq scal_us 0
+    scal_us = ulong 1
+  end
+
+  note Compare first 8192 elements (and last 8192 elements) of C_scalar vs C_hmma
+  totC = mul M N
+  maxErr = 0.0f32
+  chk = ulong 8192
+  if lt totC chk
+    chk = totC
+  end
+  if not fht_download_f32_small 0 mul offC_sc 4 chk stg
+    fht_die add err_base 6
+  end
+  if not fht_download_f32_small 1 mul offC_hm 4 chk stg
+    fht_die add err_base 7
+  end
+  for i ulong chk bound 8192
+    vs = get fhtCScal i
+    vh = get fhtCHmma i
+    if or fht_is_bad vs fht_is_bad vh
+      fht_die add err_base 8
+    end
+    d = fht_abs sub vs vh
+    if gt d maxErr
+      maxErr = d
+    end
+  end
+
+  note Also verify tail of C for large matrices
+  if gt totC chk
+    tailOff = sub totC chk
+    if not fht_download_f32_small 0 mul add offC_sc tailOff 4 chk stg
+      fht_die add err_base 9
+    end
+    if not fht_download_f32_small 1 mul add offC_hm tailOff 4 chk stg
+      fht_die add err_base 10
+    end
+    for i ulong chk bound 8192
+      vs = get fhtCScal i
+      vh = get fhtCHmma i
+      if or fht_is_bad vs fht_is_bad vh
+        fht_die add err_base 11
+      end
+      d = fht_abs sub vs vh
+      if gt d maxErr
+        maxErr = d
+      end
+    end
+  end
+
+  if gt maxErr 0.05f32
+    fht_die add err_base 12
+  end
+
+  flops = mul f64 2.0 mul f64 M mul f64 N f64 K
+  tflops = div flops mul f64 hmma_ns f64 1000.0
+  speedup = div f64 scal_ns f64 hmma_ns
+
+  if eq M 512
+    fht_p fhtB512
+  else
+    fht_p fhtB2048
+  end
+  fht_u scal_us
+  fht_p fhtMidHm
+  fht_u hmma_us
+  fht_p fhtMidSp
+  fht_f32_dec f32 speedup 2
+  fht_p fhtMidX
+  fht_f32_dec f32 tflops 2
+  fht_p fhtMidErr
+  fht_f32_dec maxErr 6
+  fht_p fhtNl
+end
+
+fn main to int
+  fht_p fhtHdr
+
+  note Allocate 64 MiB WORK, 16 MiB WT, 1 MiB LORA, 4 MiB STAGE
+  if not vk_init 67108864 16777216 1048576 4194304
+    fht_die 1
+  end
+
+  spv_sc = emit_fp8_e4m3_gemm
+  p_scal = vk_create_pipeline SPV_BASE spv_sc
+  if eq p_scal 0
+    fht_die 2
+  end
+
+  spv_hm = emit_fp8_e4m3_hmma
+  p_hmma = vk_create_pipeline SPV_BASE spv_hm
+  if eq p_hmma 0
+    fht_die 3
+  end
+
+  note Verify LORA binding variant (buf_var=17) also compiles cleanly
+  spv_lora = emit_fp8_e4m3_hmma_buf 17
+  p_lora = vk_create_pipeline SPV_BASE spv_lora
+  if eq p_lora 0
+    fht_die 4
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+
+  note =======================================================================
+  note TEST 1: Exact parity at M=64, N=64, K=128 covering ALL 254 finite E4M3FN codes
+  note =======================================================================
+  M = ulong 64
+  N = ulong 64
+  K = ulong 128
+
+  for i ulong mul M K bound 8192
+    v = sub long rem add mul i 13 5 17 8
+    if eq v 0
+      v = long 1
+    end
+    put fhtA i mul f32 v 0.0625f32
+  end
+
+  for k ulong K bound 128
+    code0 = uchar k
+    if eq k 127
+      code0 = uchar 0x00
+    end
+    put fhtB k code0
+
+    code1 = uchar add 128 k
+    if eq k 127
+      code1 = uchar 0x80
+    end
+    put fhtB add K k code1
+  end
+  for c ulong sub N 2 bound 62
+    row = add c 2
+    for k ulong K bound 128
+      idx = add mul row K k
+      sv = sub long rem add mul row 17 mul k 11 31 15
+      wf = mul f32 sv 0.125f32
+      if eq rem k 11 0
+        wf = mul f32 sub long rem add row k 7 3 0.001953125f32
+      end
+      if eq rem k 13 0
+        wf = 0.0f32
+      end
+      put fhtB idx fp8_e4m3_encode_f32 wf
+    end
+  end
+  put fhtB 0 FP8_E4M3_ONE
+
+  for c ulong N bound 64
+    sv = sub long rem add mul c 7 3 13 6
+    if eq sv 0
+      sv = long 2
+    end
+    sc = mul f32 sv 0.125f32
+    if lt c 2
+      sc = 0.0625f32
+    end
+    put fhtS c sc
+  end
+
+  if not fht_upload_f32_small VK_BUF_WORK 0 fhtA mul M K stg
+    fht_die 10
+  end
+  if not fht_upload_u8_small VK_BUF_WT 0 fhtB mul N K stg
+    fht_die 11
+  end
+  if not fht_upload_f32_small VK_BUF_WT mul N K fhtS N stg
+    fht_die 12
+  end
+
+  if not fht_dispatch p_scal 0 M N K div mul N K 4 8192
+    fht_die 13
+  end
+  if not fht_download_f32_small 0 32768 mul M N stg
+    fht_die 14
+  end
+
+  if not fht_dispatch p_hmma 1 M N K div mul N K 4 16384
+    fht_die 15
+  end
+  if not fht_download_f32_small 1 65536 mul M N stg
+    fht_die 16
+  end
+
+  maxErrCpu = 0.0f32
+  maxErrSc = 0.0f32
+  for r ulong M bound 64
+    for c ulong N bound 64
+      idx = add mul r N c
+      vh = get fhtCHmma idx
+      vs = get fhtCScal idx
+      if or fht_is_bad vh fht_is_bad vs
+        fht_die 17
+      end
+      ref = fht_cpu_ref r c K
+      ec = fht_abs sub vh ref
+      es = fht_abs sub vh vs
+      if gt ec maxErrCpu
+        maxErrCpu = ec
+      end
+      if gt es maxErrSc
+        maxErrSc = es
+      end
+    end
+  end
+  if gt maxErrCpu 0.001f32
+    fht_die 18
+  end
+  if gt maxErrSc 0.001f32
+    fht_die 19
+  end
+
+  fht_p fhtPar64
+  fht_f32_dec maxErrCpu 6
+  fht_p fhtParSc
+  fht_f32_dec maxErrSc 6
+  fht_p fhtNl
+
+  note =======================================================================
+  note NEGATIVE CONTROLS (4 fail-closed mutants on 64x64x128)
+  note =======================================================================
+
+  note Mutant 1: Corrupt scale S[0] -> negated; HMMA output MUST fail unmutated parity check!
+  origS0 = get fhtS 0
+  origC00 = get fhtCHmma 0
+  origC01 = get fhtCHmma 1
+  put fhtS 0 neg origS0
+  if not fht_upload_f32_small VK_BUF_WT mul N K fhtS N stg
+    fht_die 20
+  end
+  if not fht_dispatch p_hmma 1 M N K div mul N K 4 16384
+    fht_die 21
+  end
+  if not fht_download_f32_small 1 65536 mul M N stg
+    fht_die 22
+  end
+  if fht_check_parity fhtCHmma fhtCScal mul M N 0.001f32
+    fht_die 23
+  end
+  if le fht_abs sub get fhtCHmma 0 origC00 0.01f32
+    fht_die 24
+  end
+  note Restore S[0]
+  put fhtS 0 origS0
+  if not fht_upload_f32_small VK_BUF_WT mul N K fhtS N stg
+    fht_die 25
+  end
+
+  note Mutant 2: Flipped E4M3 byte B[0,0] (+1.0 -> -1.0); MUST fail unmutated parity & match mutated ref!
+  origB0 = get fhtB 0
+  put fhtB 0 xor origB0 0x80
+  if not fht_upload_u8_small VK_BUF_WT 0 fhtB mul N K stg
+    fht_die 26
+  end
+  if not fht_dispatch p_hmma 1 M N K div mul N K 4 16384
+    fht_die 27
+  end
+  if not fht_download_f32_small 1 65536 mul M N stg
+    fht_die 28
+  end
+  if fht_check_parity fhtCHmma fhtCScal mul M N 0.001f32
+    fht_die 29
+  end
+  refMut00 = fht_cpu_ref 0 0 K
+  if gt fht_abs sub get fhtCHmma 0 refMut00 0.001f32
+    fht_die 30
+  end
+  if gt fht_abs sub get fhtCHmma 1 origC01 0.0001f32
+    fht_die 31
+  end
+  note Restore B[0,0]
+  put fhtB 0 origB0
+  if not fht_upload_u8_small VK_BUF_WT 0 fhtB mul N K stg
+    fht_die 32
+  end
+
+  note Mutant 3: Wrong dims (K=0, K=20 non-multiple-of-32, M=0) MUST fail closed!
+  if fht_dispatch p_hmma 1 M N 0 div mul N K 4 16384
+    fht_die 33
+  end
+  if fht_dispatch p_hmma 1 M N 20 div mul N K 4 16384
+    fht_die 34
+  end
+  if fht_dispatch p_hmma 1 0 N K div mul N K 4 16384
+    fht_die 35
+  end
+
+  note Mutant 4: Tampered output (corrupt 1 element of C_hmma by +0.5); parity verifier MUST FAIL!
+  if not fht_dispatch p_hmma 1 M N K div mul N K 4 16384
+    fht_die 36
+  end
+  if not fht_download_f32_small 1 65536 mul M N stg
+    fht_die 37
+  end
+  if not fht_check_parity fhtCHmma fhtCScal mul M N 0.001f32
+    fht_die 38
+  end
+  put fhtCHmma 137 add get fhtCHmma 137 0.5f32
+  if fht_check_parity fhtCHmma fhtCScal mul M N 0.001f32
+    fht_die 39
+  end
+
+  fht_p fhtMutOk
+
+  note =======================================================================
+  note TEST 2: Non-64-aligned parity M=77, N=93, K=128 (bounds-safe OOB clamping)
+  note =======================================================================
+  Mu = ulong 77
+  Nu = ulong 93
+  Ku = ulong 128
+  for i ulong mul Mu Ku bound 16384
+    v = sub long rem add mul i 11 3 15 7
+    put fhtA i mul f32 v 0.0625f32
+  end
+  for i ulong mul Nu Ku bound 16384
+    sv = sub long rem add mul i 19 7 29 14
+    put fhtB i fp8_e4m3_encode_f32 mul f32 sv 0.125f32
+  end
+  for c ulong Nu bound 128
+    sv = sub long rem add mul c 5 1 11 5
+    if eq sv 0
+      sv = long 1
+    end
+    put fhtS c mul f32 sv 0.125f32
+  end
+
+  if not fht_upload_f32_small VK_BUF_WORK 0 fhtA mul Mu Ku stg
+    fht_die 40
+  end
+  if not fht_upload_u8_small VK_BUF_WT 0 fhtB mul Nu Ku stg
+    fht_die 41
+  end
+  if not fht_upload_f32_small VK_BUF_WT mul Nu Ku fhtS Nu stg
+    fht_die 42
+  end
+
+  if not fht_dispatch p_scal 0 Mu Nu Ku div mul Nu Ku 4 16384
+    fht_die 43
+  end
+  if not fht_download_f32_small 0 65536 mul Mu Nu stg
+    fht_die 44
+  end
+  if not fht_dispatch p_hmma 1 Mu Nu Ku div mul Nu Ku 4 32768
+    fht_die 45
+  end
+  if not fht_download_f32_small 1 131072 mul Mu Nu stg
+    fht_die 46
+  end
+
+  maxErrUnCpu = 0.0f32
+  maxErrUnSc = 0.0f32
+  for r ulong Mu bound 80
+    for c ulong Nu bound 96
+      idx = add mul r Nu c
+      vh = get fhtCHmma idx
+      vs = get fhtCScal idx
+      if or fht_is_bad vh fht_is_bad vs
+        fht_die 47
+      end
+      ref = fht_cpu_ref r c Ku
+      ec = fht_abs sub vh ref
+      es = fht_abs sub vh vs
+      if gt ec maxErrUnCpu
+        maxErrUnCpu = ec
+      end
+      if gt es maxErrUnSc
+        maxErrUnSc = es
+      end
+    end
+  end
+  if gt maxErrUnCpu 0.001f32
+    fht_die 48
+  end
+  if gt maxErrUnSc 0.001f32
+    fht_die 49
+  end
+
+  fht_p fhtParUn
+  fht_f32_dec maxErrUnCpu 6
+  fht_p fhtParSc
+  fht_f32_dec maxErrUnSc 6
+  fht_p fhtNl
+
+  note =======================================================================
+  note TEST 3 & 4: Live RTX 4090 Benchmarks at 512x512x512 and 2048x2048x2048
+  note =======================================================================
+  fht_run_bench p_scal p_hmma 512 30 stg 50
+  fht_run_bench p_scal p_hmma 2048 20 stg 70
+
+  fht_p fhtPass
+  ret 0
+end

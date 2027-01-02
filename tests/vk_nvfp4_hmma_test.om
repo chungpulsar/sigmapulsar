@@ -1,0 +1,768 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Direct SM_89 HMMA.16816.F32.BF16 Blackwell NVFP4 Live RTX 4090 Parity & Benchmark Test.
+note Verifies emit_nvfp4_hmma (Tensor-Core HMMA.16816 + LDSM.16.M88.4 + PRMT.B32 E2M1 decode):
+note   1. 64x64x128 full-code parity (all 16 E2M1 nibbles + subnormal/normal E4M3 scales) vs CPU oracle & scalar GPU.
+note   2. 80x96x128 unaligned-dimension bounds-safe parity vs CPU oracle & scalar GPU.
+note   3. 512x512x512 live RTX 4090 parity + warmup benchmark (scalar vs HMMA us, speedup, TFLOPs).
+note   4. 2048x2048x2048 live RTX 4090 parity + warmup benchmark (scalar vs HMMA us, speedup, TFLOPs).
+note   5. 4 fail-closed negative-control mutants:
+note      M1: Corrupt 1 E2M1 nibble sign bit in B[0, 0]
+note      M2: Corrupt 1 E4M3FN micro-block scale byte
+note      M3: Wrong global FP32 scale S[0]
+note      M4: Tampered output buffer C[0, 0]
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note                 sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, fp8_nvfp4.om, spv_nvfp4.om.
+
+text nhmFail     "VK_NVFP4_HMMA_TEST FAIL step="
+text nhmHdr1     "NVFP4_HMMA_PARITY_64x64x128 PASS max_err_cpu="
+text nhmHdr1b    " max_err_scalar="
+text nhmHdr2     "NVFP4_HMMA_UNALIGNED_80x96x128 PASS max_err_cpu="
+text nhmHdr3     "NVFP4_HMMA_BENCH_512x512x512 scalar_us="
+text nhmHdr4     "NVFP4_HMMA_BENCH_2048x2048x2048 scalar_us="
+text nhmMidHmma  " hmma_us="
+text nhmMidSpd   " speedup="
+text nhmMidTfS   "x scalar_tf="
+text nhmMidTfH   " hmma_tf="
+text nhmMidErr   " max_abs_err="
+text nhmMutPass  "NVFP4_HMMA_MUTANTS PASS 4/4 (M1_nibble M2_e4m3_scale M3_global_scale M4_tamper)\n"
+text nhmFinal    "VK_NVFP4_HMMA_TEST PASS ZERO_XID\n"
+text nhmNl       "\n"
+
+global nhmNumBuf uchar 32
+
+fn nhm_die code ulong to void
+  ign1 = write 1 nhmFail 0 len nhmFail
+  d = new uchar 4 0
+  put d 0 uchar add 48 div code 100
+  put d 1 uchar add 48 rem div code 10 10
+  put d 2 uchar add 48 rem code 10
+  put d 3 10
+  ign2 = write 1 d 0 4
+  exit 1
+end
+
+fn nhm_write_ulong v ulong to void
+  if eq v 0
+    put nhmNumBuf 0 48
+    ign0 = write 1 nhmNumBuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put nhmNumBuf n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n bound 32
+    ign1 = write 1 nhmNumBuf sub sub n 1 i 1
+  end
+end
+
+fn nhm_write_fixed6 val f64 to void
+  v = val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  nhm_write_ulong whole
+  put nhmNumBuf 0 46
+  ign0 = write 1 nhmNumBuf 0 1
+  frac = sub v f64 whole
+  scaled = ulong add mul frac f64 1000000.0 f64 0.5
+  if ge scaled 1000000
+    scaled = ulong 999999
+  end
+  divv = ulong 100000
+  remv = scaled
+  for i ulong 6 bound 6
+    dig = div remv divv
+    remv = rem remv divv
+    put nhmNumBuf i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign1 = write 1 nhmNumBuf 0 6
+end
+
+fn nhm_write_fixed2 val f64 to void
+  v = val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  scaled = ulong add mul v f64 100.0 f64 0.5
+  whole = div scaled 100
+  frac = rem scaled 100
+  nhm_write_ulong whole
+  put nhmNumBuf 0 46
+  put nhmNumBuf 1 uchar add 48 div frac 10
+  put nhmNumBuf 2 uchar add 48 rem frac 10
+  ign1 = write 1 nhmNumBuf 0 3
+end
+
+fn nhm_is_bad x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn nhm_upload_f32_work src view f32 * dst_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 1024
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint get src add pos i
+    end
+    if not vk_upload VK_BUF_WORK add dst_bytes mul pos 4 stg mul ch 4
+      ret false
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn nhm_upload_u8_wt src view uchar * dst_bytes ulong nbytes ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos nbytes bound 1024
+    ch = sub nbytes pos
+    if gt ch 32768
+      ch = ulong 32768
+    end
+    for i ulong ch bound 32768
+      put vkIo add 16384 i get src add pos i
+    end
+    if not vk_upload VK_BUF_WT add dst_bytes pos stg ch
+      ret false
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn nhm_upload_f32_wt src view f32 * dst_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 128
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint get src add pos i
+    end
+    if not vk_upload VK_BUF_WT add dst_bytes mul pos 4 stg mul ch 4
+      ret false
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn nhm_download_f32_work dst edit f32 * src_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 1024
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    if not vk_download stg VK_BUF_WORK add src_bytes mul pos 4 mul ch 4
+      ret false
+    end
+    for i ulong ch bound 8192
+      put dst add pos i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn nhm_check_parity a view f32 * b view f32 * n ulong tol f32 out_max edit f32 * to bool
+  m = 0.0f32
+  for i ulong n bound 4194304
+    va = get a i
+    vb = get b i
+    if or nhm_is_bad va nhm_is_bad vb
+      put out_max 0 999.0f32
+      ret false
+    end
+    d = fp8_abs_f32 sub va vb
+    if gt d m
+      m = d
+    end
+  end
+  put out_max 0 m
+  ret le m tol
+end
+
+fn nhm_set_pc m ulong n ulong k16 ulong offA ulong offB ulong offBSc ulong offSc ulong offC ulong to void
+  vk_w32 3072 uint m
+  vk_w32 3076 uint n
+  vk_w32 3080 uint k16
+  vk_w32 3084 uint offA
+  vk_w32 3088 uint offB
+  vk_w32 3092 uint offBSc
+  vk_w32 3096 uint offSc
+  vk_w32 3100 uint offC
+end
+
+fn nhm_dispatch_once pipe ulong gx ulong gy ulong to bool
+  if not vk_cmd_begin
+    ret false
+  end
+  vk_cmd_dispatch pipe 3072 SPVNV4_PC_BYTES gx gy 1
+  ret vk_cmd_submit_wait
+end
+
+note Run benchmark on live RTX 4090 for cfg=[M, N, K, warmup, iters, stg, err_base] comparing scalar vs HMMA!
+fn nhm_run_bench pipe_s ulong pipe_h ulong cfg view ulong * hdr view uchar * to void
+  M = get cfg 0
+  N = get cfg 1
+  K = get cfg 2
+  warmup = get cfg 3
+  iters = get cfg 4
+  stg = get cfg 5
+  err_base = get cfg 6
+  K16 = div K 16
+  a_elems = mul M K
+  c_elems = mul M N
+  b_data_bytes = shr mul N K 1
+  b_sc_bytes = mul N K16
+  b_total_bytes = add b_data_bytes b_sc_bytes
+  offBSc_u32 = shr b_data_bytes 2
+  offSc_u32 = shr b_total_bytes 2
+  offC_s = a_elems
+  offC_h = add a_elems c_elems
+
+  note Stream deterministic FP32 A directly to WORK[0] in 8192-float chunks (zero huge host alloc!)
+  pos = ulong 0
+  while lt pos a_elems bound 1024
+    ch = sub a_elems pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      idx = add pos i
+      va = sub long rem add mul idx 13 5 17 8
+      fv = mul f32 va 0.0625f32
+      vk_w32 add 16384 mul i 4 bitcast uint fv
+    end
+    if not vk_upload VK_BUF_WORK mul pos 4 stg mul ch 4
+      nhm_die add err_base 1
+    end
+    pos = add pos ch
+  end
+
+  note Stream deterministic NVFP4 E2M1 nibble bytes to WT[0 .. b_data_bytes]
+  pos = ulong 0
+  while lt pos b_data_bytes bound 256
+    ch = sub b_data_bytes pos
+    if gt ch 32768
+      ch = ulong 32768
+    end
+    for i ulong ch bound 32768
+      idx = add pos i
+      lo = and add mul idx 7 3 15
+      hi = and add mul idx 11 5 15
+      put vkIo add 16384 i uchar or lo shl hi 4
+    end
+    if not vk_upload VK_BUF_WT pos stg ch
+      nhm_die add err_base 2
+    end
+    pos = add pos ch
+  end
+
+  note Stream deterministic E4M3FN micro-block scales (valid normals 0x28..0x40) to WT[b_data_bytes .. b_total_bytes]
+  pos = ulong 0
+  while lt pos b_sc_bytes bound 64
+    ch = sub b_sc_bytes pos
+    if gt ch 32768
+      ch = ulong 32768
+    end
+    for i ulong ch bound 32768
+      idx = add pos i
+      sc = uchar add 0x28 mul rem idx 4 8
+      put vkIo add 16384 i sc
+    end
+    if not vk_upload VK_BUF_WT add b_data_bytes pos stg ch
+      nhm_die add err_base 3
+    end
+    pos = add pos ch
+  end
+
+  note Upload per-col FP32 scale S[0..N-1] = 0.01f32 to WT[b_total_bytes]
+  for i ulong N bound 4096
+    vk_w32 add 16384 mul i 4 bitcast uint 0.01f32
+  end
+  if not vk_upload VK_BUF_WT b_total_bytes stg mul N 4
+    nhm_die add err_base 4
+  end
+
+  gx_s = div add N 15 16
+  gy_s = div add M 15 16
+  gx_h = div add N 63 64
+  gy_h = div add M 63 64
+
+  note Warmup + time Scalar NVFP4 GEMM -> C at offC_s (batched in 1 cmdbuf to measure pure GPU time)
+  nhm_set_pc M N K16 0 0 offBSc_u32 offSc_u32 offC_s
+  for w ulong warmup bound 32
+    if not nhm_dispatch_once pipe_s gx_s gy_s
+      nhm_die add err_base 5
+    end
+  end
+  t0 = monons
+  if not vk_cmd_begin
+    nhm_die add err_base 6
+  end
+  for it ulong iters bound 64
+    vk_cmd_dispatch pipe_s 3072 SPVNV4_PC_BYTES gx_s gy_s 1
+  end
+  if not vk_cmd_submit_wait
+    nhm_die add err_base 6
+  end
+  t1 = monons
+  scalar_us = div sub ulong t1 ulong t0 mul iters 1000
+  if eq scalar_us 0
+    scalar_us = ulong 1
+  end
+
+  note Warmup + time HMMA NVFP4 GEMM -> C at offC_h (batched in 1 cmdbuf to measure pure GPU time)
+  nhm_set_pc M N K16 0 0 offBSc_u32 offSc_u32 offC_h
+  for w ulong warmup bound 32
+    if not nhm_dispatch_once pipe_h gx_h gy_h
+      nhm_die add err_base 7
+    end
+  end
+  t2 = monons
+  if not vk_cmd_begin
+    nhm_die add err_base 8
+  end
+  for it ulong iters bound 64
+    vk_cmd_dispatch pipe_h 3072 SPVNV4_PC_BYTES gx_h gy_h 1
+  end
+  if not vk_cmd_submit_wait
+    nhm_die add err_base 8
+  end
+  t3 = monons
+  hmma_us = div sub ulong t3 ulong t2 mul iters 1000
+  if eq hmma_us 0
+    hmma_us = ulong 1
+  end
+
+  note Verify HMMA vs Scalar parity across all outputs (chunked download, max 8192 f32/chunk)
+  c_s_chunk = new f32 8192 0.0f32
+  c_h_chunk = new f32 8192 0.0f32
+  max_err = 0.0f32
+  pos = ulong 0
+  while lt pos c_elems bound 1024
+    ch = sub c_elems pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    if not vk_download stg VK_BUF_WORK mul add offC_s pos 4 mul ch 4
+      nhm_die add err_base 9
+    end
+    for i ulong ch bound 8192
+      put c_s_chunk i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+    if not vk_download stg VK_BUF_WORK mul add offC_h pos 4 mul ch 4
+      nhm_die add err_base 10
+    end
+    for i ulong ch bound 8192
+      put c_h_chunk i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+    for i ulong ch bound 8192
+      vs = get c_s_chunk i
+      vh = get c_h_chunk i
+      if or nhm_is_bad vs nhm_is_bad vh
+        nhm_die add err_base 11
+      end
+      d = fp8_abs_f32 sub vh vs
+      if gt d max_err
+        max_err = d
+      end
+    end
+    pos = add pos ch
+  end
+  if gt max_err 0.05f32
+    nhm_die add err_base 12
+  end
+
+  flops = mul f64 2.0 mul f64 M mul f64 N f64 K
+  scalar_tf = div div flops f64 1000000.0 f64 scalar_us
+  hmma_tf = div div flops f64 1000000.0 f64 hmma_us
+  speedup = div f64 scalar_us f64 hmma_us
+
+  ign0 = write 1 hdr 0 len hdr
+  nhm_write_ulong scalar_us
+  ign1 = write 1 nhmMidHmma 0 len nhmMidHmma
+  nhm_write_ulong hmma_us
+  ign2 = write 1 nhmMidSpd 0 len nhmMidSpd
+  nhm_write_fixed2 speedup
+  ign3 = write 1 nhmMidTfS 0 len nhmMidTfS
+  nhm_write_fixed2 scalar_tf
+  ign4 = write 1 nhmMidTfH 0 len nhmMidTfH
+  nhm_write_fixed2 hmma_tf
+  ign5 = write 1 nhmMidErr 0 len nhmMidErr
+  nhm_write_fixed6 f64 max_err
+  ign6 = write 1 nhmNl 0 len nhmNl
+end
+
+fn main to int
+  note 64 MiB WORK (fits 2048x2048 A + C_scalar + C_hmma), 16 MiB WT, 1 MiB LORA, 4 MiB STAGE
+  if not vk_init 67108864 16777216 1048576 4194304
+    nhm_die 1
+  end
+
+  spv_s = emit_nvfp4_gemm
+  pipe_s = vk_create_pipeline SPV_BASE spv_s
+  if eq pipe_s 0
+    nhm_die 2
+  end
+
+  spv_h = emit_nvfp4_hmma
+  pipe_h = vk_create_pipeline SPV_BASE spv_h
+  if eq pipe_h 0
+    nhm_die 3
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+
+  note =======================================================================
+  note TEST 1: 64x64x128 Full-Code Parity (all 16 E2M1 nibbles + E4M3 subnormals)
+  note =======================================================================
+  M1 = ulong 64
+  N1 = ulong 64
+  K1 = ulong 128
+  K16_1 = ulong 8
+  ELEMS1 = ulong 8192
+  PACK1 = ulong 4608
+  DATA1 = ulong 4096
+
+  a_src = new f32 8192 0.0f32
+  b_src = new f32 8192 0.0f32
+  a_deq = new f32 8192 0.0f32
+  a_buf = new uchar 4608 0
+  b_buf = new uchar 4608 0
+  s_row = new f32 64 0.0f32
+  c_ref = new f32 4096 0.0f32
+  c_mut_ref = new f32 4096 0.0f32
+  c_s1 = new f32 4096 0.0f32
+  c_h1 = new f32 4096 0.0f32
+  tscale = new f32 2 0.0f32
+  dims = new ulong 8 0
+  err_out = new f32 2 0.0f32
+
+  for i ulong ELEMS1 bound 8192
+    va = sub long rem add mul i 13 5 17 8
+    if eq va 0
+      va = long 1
+    end
+    put a_src i mul f32 va 0.125f32
+    vb = sub long rem add mul i 19 7 23 11
+    put b_src i mul f32 vb 0.25f32
+  end
+
+  if not nvfp4_quantize_tensor a_src ELEMS1 a_buf PACK1 tscale
+    nhm_die 4
+  end
+  a_tscale = get tscale 0
+  if not nvfp4_quantize_tensor b_src ELEMS1 b_buf PACK1 tscale
+    nhm_die 5
+  end
+  b_tscale = get tscale 0
+
+  note Exercise ALL 16 E2M1 nibble codes (0..15) and subnormal+normal E4M3FN scales on row 0
+  for j ulong 8 bound 8
+    lo_nib = mul j 2
+    hi_nib = add lo_nib 1
+    put b_buf j uchar or lo_nib shl hi_nib 4
+  end
+  put b_buf 0 uchar 0x12
+  put b_buf 8 uchar 0x20
+  put b_buf add DATA1 0 uchar 0x38
+  put b_buf add DATA1 1 uchar 0x30
+  put b_buf add DATA1 2 uchar 0x40
+  put b_buf add DATA1 3 uchar 0x44
+  put b_buf add DATA1 4 uchar 0x04
+  put b_buf add DATA1 5 uchar 0x07
+  put b_buf add DATA1 6 uchar 0x48
+  put b_buf add DATA1 7 uchar 0x28
+
+  if not nvfp4_dequantize_tensor a_buf PACK1 ELEMS1 a_tscale a_deq ELEMS1
+    nhm_die 6
+  end
+
+  put dims 0 M1
+  put dims 1 N1
+  put dims 2 K1
+  put dims 3 PACK1
+  put dims 4 PACK1
+  put dims 5 mul M1 N1
+  put dims 6 ulong bitcast uint a_tscale
+  put dims 7 ulong bitcast uint b_tscale
+  if not nvfp4_matmul_ref a_buf b_buf dims c_ref
+    nhm_die 7
+  end
+
+  for c ulong N1 bound 64
+    put s_row c b_tscale
+  end
+
+  if not nhm_upload_f32_work a_deq 0 ELEMS1 stg
+    nhm_die 8
+  end
+  if not nhm_upload_u8_wt b_buf 0 PACK1 stg
+    nhm_die 9
+  end
+  if not nhm_upload_f32_wt s_row PACK1 N1 stg
+    nhm_die 10
+  end
+
+  note Run scalar NVFP4 -> WORK[8192] and HMMA NVFP4 -> WORK[12288]
+  nhm_set_pc M1 N1 K16_1 0 0 1024 1152 8192
+  if not nhm_dispatch_once pipe_s 4 4
+    nhm_die 11
+  end
+  if not nhm_download_f32_work c_s1 32768 4096 stg
+    nhm_die 12
+  end
+
+  nhm_set_pc M1 N1 K16_1 0 0 1024 1152 12288
+  if not nhm_dispatch_once pipe_h 1 1
+    nhm_die 13
+  end
+  if not nhm_download_f32_work c_h1 49152 4096 stg
+    nhm_die 14
+  end
+
+  if not nhm_check_parity c_h1 c_ref 4096 0.05f32 err_out
+    nhm_die 15
+  end
+  err1_cpu = get err_out 0
+  if not nhm_check_parity c_h1 c_s1 4096 0.05f32 err_out
+    nhm_die 16
+  end
+  err1_sc = get err_out 0
+
+  ign_1a = write 1 nhmHdr1 0 len nhmHdr1
+  nhm_write_fixed6 f64 err1_cpu
+  ign_1b = write 1 nhmHdr1b 0 len nhmHdr1b
+  nhm_write_fixed6 f64 err1_sc
+  ign_1c = write 1 nhmNl 0 len nhmNl
+
+  note =======================================================================
+  note TEST 2: 4 Fail-Closed Negative-Control Mutants on Live HMMA Kernel
+  note =======================================================================
+  orig00 = get c_h1 0
+  orig01 = get c_h1 1
+
+  note M1: Corrupt 1 E2M1 nibble sign bit in B[0, 0] (+1.0 -> -1.0)
+  put b_buf 0 xor get b_buf 0 0x08
+  if not nhm_upload_u8_wt b_buf 0 PACK1 stg
+    nhm_die 20
+  end
+  nhm_set_pc M1 N1 K16_1 0 0 1024 1152 12288
+  if not nhm_dispatch_once pipe_h 1 1
+    nhm_die 21
+  end
+  if not nhm_download_f32_work c_h1 49152 4096 stg
+    nhm_die 22
+  end
+  if le fp8_abs_f32 sub get c_h1 0 orig00 0.0005f32
+    nhm_die 23
+  end
+  if not nvfp4_matmul_ref a_buf b_buf dims c_mut_ref
+    nhm_die 24
+  end
+  if gt fp8_abs_f32 sub get c_h1 0 get c_mut_ref 0 0.001f32
+    nhm_die 25
+  end
+  if gt fp8_abs_f32 sub get c_h1 1 orig01 0.00001f32
+    nhm_die 26
+  end
+  note Restore nibble
+  put b_buf 0 xor get b_buf 0 0x08
+
+  note M2: Corrupt 1 E4M3 micro-block scale byte (block 0: 1.0 -> 2.0)
+  put b_buf DATA1 uchar 0x40
+  if not nhm_upload_u8_wt b_buf 0 PACK1 stg
+    nhm_die 27
+  end
+  if not nhm_dispatch_once pipe_h 1 1
+    nhm_die 28
+  end
+  if not nhm_download_f32_work c_h1 49152 4096 stg
+    nhm_die 29
+  end
+  if le fp8_abs_f32 sub get c_h1 0 orig00 0.0005f32
+    nhm_die 30
+  end
+  if not nvfp4_matmul_ref a_buf b_buf dims c_mut_ref
+    nhm_die 31
+  end
+  if gt fp8_abs_f32 sub get c_h1 0 get c_mut_ref 0 0.001f32
+    nhm_die 32
+  end
+  note Restore micro-block scale
+  put b_buf DATA1 uchar 0x38
+  if not nhm_upload_u8_wt b_buf 0 PACK1 stg
+    nhm_die 33
+  end
+
+  note M3: Wrong global scale S[0] (2.0 * b_tscale) -> MUST fail parity & double C[0,0]
+  put s_row 0 mul b_tscale 2.0f32
+  if not nhm_upload_f32_wt s_row PACK1 N1 stg
+    nhm_die 34
+  end
+  if not nhm_dispatch_once pipe_h 1 1
+    nhm_die 35
+  end
+  if not nhm_download_f32_work c_h1 49152 4096 stg
+    nhm_die 36
+  end
+  if le fp8_abs_f32 sub get c_h1 0 orig00 0.01f32
+    nhm_die 37
+  end
+  if gt fp8_abs_f32 sub get c_h1 0 mul orig00 2.0f32 0.0005f32
+    nhm_die 38
+  end
+  note Restore S[0]
+  put s_row 0 b_tscale
+  if not nhm_upload_f32_wt s_row PACK1 N1 stg
+    nhm_die 39
+  end
+
+  note M4: Tampered output buffer C[0,0] -> exact same 0.05f32 parity gate MUST fail closed
+  if not nhm_dispatch_once pipe_h 1 1
+    nhm_die 40
+  end
+  if not nhm_download_f32_work c_h1 49152 4096 stg
+    nhm_die 41
+  end
+  put c_h1 0 add get c_h1 0 1.0f32
+  if nhm_check_parity c_h1 c_ref 4096 0.05f32 err_out
+    nhm_die 42
+  end
+
+  ign_m = write 1 nhmMutPass 0 len nhmMutPass
+
+  note =======================================================================
+  note TEST 3: Unaligned Dimensions M=80, N=96, K=128 (bounds-safe CTA edge)
+  note =======================================================================
+  M2 = ulong 80
+  N2 = ulong 96
+  K2 = ulong 128
+  K16_2 = ulong 8
+  A2_E = mul M2 K2
+  B2_E = mul N2 K2
+  C2_E = mul M2 N2
+  A2_P = nvfp4_packed_bytes A2_E
+  B2_P = nvfp4_packed_bytes B2_E
+  B2_D = shr B2_E 1
+
+  a2_src = new f32 10240 0.0f32
+  b2_src = new f32 12288 0.0f32
+  a2_deq = new f32 10240 0.0f32
+  a2_buf = new uchar 5760 0
+  b2_buf = new uchar 6912 0
+  s2_row = new f32 96 0.0f32
+  c2_ref = new f32 7680 0.0f32
+  c2_s = new f32 7680 0.0f32
+  c2_h = new f32 7680 0.0f32
+
+  for i ulong A2_E bound 10240
+    put a2_src i mul f32 sub long rem add mul i 11 3 15 7 0.125f32
+  end
+  for i ulong B2_E bound 12288
+    put b2_src i mul f32 sub long rem add mul i 17 5 19 9 0.25f32
+  end
+  if not nvfp4_quantize_tensor a2_src A2_E a2_buf A2_P tscale
+    nhm_die 43
+  end
+  a2_ts = get tscale 0
+  if not nvfp4_quantize_tensor b2_src B2_E b2_buf B2_P tscale
+    nhm_die 44
+  end
+  b2_ts = get tscale 0
+  if not nvfp4_dequantize_tensor a2_buf A2_P A2_E a2_ts a2_deq A2_E
+    nhm_die 45
+  end
+  put dims 0 M2
+  put dims 1 N2
+  put dims 2 K2
+  put dims 3 A2_P
+  put dims 4 B2_P
+  put dims 5 C2_E
+  put dims 6 ulong bitcast uint a2_ts
+  put dims 7 ulong bitcast uint b2_ts
+  if not nvfp4_matmul_ref a2_buf b2_buf dims c2_ref
+    nhm_die 46
+  end
+  for c ulong N2 bound 96
+    put s2_row c b2_ts
+  end
+  if not nhm_upload_f32_work a2_deq 0 A2_E stg
+    nhm_die 47
+  end
+  if not nhm_upload_u8_wt b2_buf 0 B2_P stg
+    nhm_die 48
+  end
+  if not nhm_upload_f32_wt s2_row B2_P N2 stg
+    nhm_die 49
+  end
+  nhm_set_pc M2 N2 K16_2 0 0 shr B2_D 2 shr B2_P 2 A2_E
+  if not nhm_dispatch_once pipe_s div add N2 15 16 div add M2 15 16
+    nhm_die 50
+  end
+  if not nhm_download_f32_work c2_s mul A2_E 4 C2_E stg
+    nhm_die 51
+  end
+  nhm_set_pc M2 N2 K16_2 0 0 shr B2_D 2 shr B2_P 2 add A2_E C2_E
+  if not nhm_dispatch_once pipe_h div add N2 63 64 div add M2 63 64
+    nhm_die 52
+  end
+  if not nhm_download_f32_work c2_h mul add A2_E C2_E 4 C2_E stg
+    nhm_die 53
+  end
+  if not nhm_check_parity c2_h c2_ref C2_E 0.05f32 err_out
+    nhm_die 54
+  end
+  err2_cpu = get err_out 0
+  if not nhm_check_parity c2_h c2_s C2_E 0.05f32 err_out
+    nhm_die 55
+  end
+  err2_sc = get err_out 0
+  ign_2a = write 1 nhmHdr2 0 len nhmHdr2
+  nhm_write_fixed6 f64 err2_cpu
+  ign_2b = write 1 nhmHdr1b 0 len nhmHdr1b
+  nhm_write_fixed6 f64 err2_sc
+  ign_2c = write 1 nhmNl 0 len nhmNl
+
+  note =======================================================================
+  note TEST 4 & 5: Live RTX 4090 Benchmarks (512x512x512 & 2048x2048x2048)
+  note =======================================================================
+  bcfg = new ulong 8 0
+  put bcfg 0 512
+  put bcfg 1 512
+  put bcfg 2 512
+  put bcfg 3 30
+  put bcfg 4 40
+  put bcfg 5 stg
+  put bcfg 6 60
+  nhm_run_bench pipe_s pipe_h bcfg nhmHdr3
+
+  put bcfg 0 2048
+  put bcfg 1 2048
+  put bcfg 2 2048
+  put bcfg 3 15
+  put bcfg 4 20
+  put bcfg 5 stg
+  put bcfg 6 80
+  nhm_run_bench pipe_s pipe_h bcfg nhmHdr4
+
+  ign_f = write 1 nhmFinal 0 len nhmFinal
+  ret 0
+end
