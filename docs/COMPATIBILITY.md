@@ -15,8 +15,8 @@ All `14/14` auto-built executables in `./build test` (`omegapulsar`, `omegapulsa
 | `omegapulsar-rec` | `801 KB` | Offscreen UI + ITU-T H.264 + ISO AAC-LC `.mp4` / lossless `.spv` writer (`0` sockets) | `PASS` (`UB_AUDIT_TEST`, decode verified) |
 | `bin/om-media` | `613 KB` | Pure-Omega PNG/JPG/SVG/SPV1/WAV/MP4 media & audio CLI (`encode`, `audio` `.m4a`, `master` `[--sr 48000]`, `inspect`, `mix`, `diff`, `grid`, `grade`, `jpg`, `jpg2png`, `svg2png`, `drawtext`, `fit`, `overlay`, `png2spv`, `spv-edit`) | `PASS` (`CLI_CONTRACT_TEST`, `OM_MEDIA_CLI_TEST`, `JPG_TEST`, `MEDIA_INSPECT_TEST`, `AUDIO_MIX_TEST`, `CONTACT_SHEET_TEST`, `MP4_READ_TEST`, fail-closed flag checks) |
 | `bin/spv2mp4` | `108 KB` | File-only `SPV1` (+ `.wav`) → ISO BMFF H.264 + FLAC muxer & `oMGa` `--verify` | `PASS` (`SPV_CODEC_TEST`, `MP4_READ_TEST`, `UB_AUDIT_TEST`) |
-| `bin/omega-flux3-worker` | `841 KB` | Direct `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` (`sm_89` NVRM/QMDv3/SASS) | `VISUALLY_VERIFIED` (`PURE_OMEGA_TEST`, RTX 4090 `G-01..G-05`, `G-08`) |
-| `bin/omega-ltx25-worker` | `895 KB` | Direct `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` (`sm_89` NVRM/QMDv3/SASS) | `VISUALLY_VERIFIED` (`PURE_OMEGA_TEST`, RTX 4090 `G-07`, `G-08`) |
+| `bin/omega-flux3-worker` | `873 KB` | Direct `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` (`sm_89` NVRM/QMDv3/SASS) | `VISUALLY_VERIFIED` (`PURE_OMEGA_TEST`, RTX 4090 `G-01..G-05`, `G-08`) |
+| `bin/omega-ltx25-worker` | `937 KB` | Direct `/dev/nvidiactl`, `/dev/nvidia0`, `/dev/nvidia-uvm` (`sm_89` NVRM/QMDv3/SASS) | `VISUALLY_VERIFIED` (`PURE_OMEGA_TEST`, RTX 4090 `G-07`, `G-08`) |
 
 ## Hardware, Kernel, Codec, Audio & Modularity Matrix
 

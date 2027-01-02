@@ -77,10 +77,6 @@
   <circle cx="776" cy="150" r="1.2" fill="#A5F3FC" opacity="0.3"/>
   <circle cx="108" cy="152" r="1.2" fill="#C4B5FD" opacity="0.3"/>
 
-  <!-- Top-right version & peak pill (x=706..858, y=16..40) -->
-  <rect x="706" y="16" width="152" height="24" rx="12" fill="url(#dkPillBg)" stroke="url(#dkPillBorder)" stroke-width="1"/>
-  <text x="782" y="32" text-anchor="middle" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="0.4">1.8.0 · 243 TF</text>
-
   <!-- Centered V1b Lockup (visual span ~20..447 -> center ~233.5 -> translate x = 440 - 234 = 206) -->
   <g transform="translate(206, 18)">
     <circle cx="76" cy="75" r="52" fill="url(#dkHalo)" opacity="0.35"/>

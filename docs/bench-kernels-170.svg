@@ -93,34 +93,40 @@
 
   <line x1="28" y1="298" x2="852" y2="298" stroke="#1E293B" stroke-width="1" stroke-dasharray="4 4"/>
 
-  <!-- ==================== PANEL 3: FA2 D=128 & LIVE STREAM-DMA (y=310..406) ==================== -->
-  <text x="28" y="320" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="700">3. HMMA FlashAttention-2 (D=128) &amp; Live LTX-2.5 Stream-DMA Overlap</text>
-  <rect x="546" y="305" width="164" height="21" rx="10.5" fill="#065F46" fill-opacity="0.35" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
-  <text x="628" y="319" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">19.3× FA2 · 0 ULP DMA</text>
+  <!-- ==================== PANEL 3: FA2 D=128 & LIVE STREAM-DMA (y=310..414) ==================== -->
+  <text x="28" y="320" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="700">3. HMMA FlashAttention-2 (D=128) &amp; Live LTX-2.5 Stream-DMA Overlap (Lower is Faster)</text>
 
   <!-- Sub-card Left: HMMA FA2 D=128 -->
-  <rect x="28" y="334" width="402" height="72" rx="10" fill="url(#cardK)" stroke="#1E293B" stroke-width="1.2"/>
-  <text x="44" y="355" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="700">HMMA FA2 D=128</text>
-  <rect x="312" y="341" width="104" height="20" rx="10" fill="url(#pillK)" stroke="#22D3EE" stroke-opacity="0.5" stroke-width="1"/>
-  <text x="364" y="355" text-anchor="middle" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">19.3× FASTER</text>
-  <text x="44" y="377" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">1,446 µs → 75 µs</text>
-  <rect x="206" y="368" width="210" height="10" rx="5" fill="#F97316" fill-opacity="0.28"/>
-  <rect x="206" y="368" width="11" height="10" rx="5" fill="url(#barCyan)"/>
-  <text x="44" y="396" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">HMMA.16816 · 0 transpose · SM_89</text>
+  <rect x="28" y="332" width="402" height="80" rx="10" fill="url(#cardK)" stroke="#1E293B" stroke-width="1.2"/>
+  <text x="44" y="352" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="700">HMMA FA2 D=128 (T=256)</text>
+  <rect x="312" y="338" width="104" height="20" rx="10" fill="url(#pillK)" stroke="#22D3EE" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="364" y="352" text-anchor="middle" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">19.3× FASTER</text>
+  <!-- FP32 bar: 1446 us (100% = 230px) -->
+  <text x="44" y="375" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">FP32</text>
+  <rect x="92" y="365" width="230" height="12" rx="4" fill="url(#barBase)"/>
+  <text x="330" y="375" fill="#FDBA74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">1,446 µs</text>
+  <!-- HMMA bar: 75 us (75/1446 * 230 = 12px) -->
+  <text x="44" y="397" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">HMMA</text>
+  <rect x="92" y="387" width="230" height="12" rx="4" fill="#0B1120"/>
+  <rect x="92" y="387" width="12" height="12" rx="4" fill="url(#barCyan)"/>
+  <text x="112" y="397" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">75 µs (0 transpose)</text>
 
   <!-- Sub-card Right: Live Stream-DMA -->
-  <rect x="450" y="334" width="402" height="72" rx="10" fill="url(#cardK)" stroke="#1E293B" stroke-width="1.2"/>
-  <text x="466" y="355" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="700">Live Stream-DMA</text>
-  <rect x="694" y="341" width="144" height="20" rx="10" fill="#065F46" fill-opacity="0.35" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
-  <text x="766" y="355" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">1.42×–2.40× · 0 ULP</text>
-  <text x="466" y="377" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">1.42×–2.40× overlap</text>
-  <rect x="660" y="368" width="178" height="10" rx="5" fill="#131C31"/>
-  <rect x="660" y="368" width="178" height="10" rx="5" fill="url(#barTeal)" fill-opacity="0.38"/>
-  <rect x="660" y="368" width="105" height="10" rx="5" fill="url(#barTeal)"/>
-  <line x1="734" y1="366" x2="734" y2="380" stroke="#F8FAFC" stroke-width="1.5"/>
-  <text x="466" y="396" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">LTX-2.5 0xC7B5+0xC9C0 · bit-exact SHA-256</text>
+  <rect x="450" y="332" width="402" height="80" rx="10" fill="url(#cardK)" stroke="#1E293B" stroke-width="1.2"/>
+  <text x="466" y="352" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="700">Live LTX-2.5 Stream-DMA (48 MiB)</text>
+  <rect x="706" y="338" width="132" height="20" rx="10" fill="#065F46" fill-opacity="0.35" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="772" y="352" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">1.42×–2.40× · 0 ULP</text>
+  <!-- Serial bar: 18.2 ms (100% = 230px) -->
+  <text x="466" y="375" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Serial</text>
+  <rect x="520" y="365" width="230" height="12" rx="4" fill="url(#barBase)"/>
+  <text x="758" y="375" fill="#FDBA74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">18.2 ms</text>
+  <!-- Async bar: 12.8 ms (12.8/18.2 * 230 = 162px) -->
+  <text x="466" y="397" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">Async</text>
+  <rect x="520" y="387" width="230" height="12" rx="4" fill="#0B1120"/>
+  <rect x="520" y="387" width="162" height="12" rx="4" fill="url(#barTeal)"/>
+  <text x="690" y="397" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">12.8 ms (bit-exact)</text>
 
   <!-- Footer -->
-  <rect x="28" y="418" width="824" height="24" rx="8" fill="#0D1424" stroke="#1E293B" stroke-width="1"/>
-  <text x="440" y="434" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">47/47 REQS PASS · 138 units · 12/12 gpu-bench · 20/20 live RTX 4090 suites · FP8_LOADER_TEST · ZERO_XID</text>
+  <rect x="28" y="422" width="824" height="22" rx="8" fill="#0D1424" stroke="#1E293B" stroke-width="1"/>
+  <text x="440" y="437" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">47/47 REQS PASS · 138 units · 12/12 gpu-bench · 20/20 live RTX 4090 suites · FP8_LOADER_TEST · ZERO_XID</text>
 </svg>
