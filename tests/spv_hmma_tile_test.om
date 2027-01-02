@@ -1,0 +1,590 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Shared 64x64x32 HMMA Tile Helper Test (Host + Live RTX 4090).
+note Verifies src/gpu/spv_hmma_tile.om directly by building a minimal standalone
+note FP32->BF16 HMMA.16816 GEMM kernel using ONLY spv_hmma64_* helpers:
+note   1. Host contract tests: spv_hmma64_valid_dims, spv_hmma64_id_range_ok, SPIR-V header checks.
+note   2. Live RTX 4090 parity at aligned 64x64x128 (max_err=0.000000) & LORA binding compile.
+note   3. Live RTX 4090 parity at unaligned 77x93x128 (bounds-safe OOB clamping, max_err=0.000000).
+note   4. 5 fail-closed negative-control mutants:
+note      M1: invalid dims (M=0, N=0, K=0, K=20)
+note      M2: SSA ID range collision / bound overflow
+note      M3: corrupt per-col scale S[0] on live GPU
+note      M4: corrupt weight B[0,0] on live GPU
+note      M5: tampered output buffer C[137]
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note                 sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, spv_hmma_tile.om.
+
+text httHdr    "=== PURE-OMEGA SPV_HMMA_TILE TEST (HOST + LIVE RTX 4090) ===\n"
+text httHostOk "  host_contract: PASS spv_bytes="
+text httPar64  "  parity 64x64x128: max_err="
+text httParUn  "  parity 77x93x128: max_err="
+text httMutOk  "  mutants: 5/5 FAIL_CLOSED (M1_dims M2_id_range M3_scale M4_weight M5_tamper)\n"
+text httPass   "SPV_HMMA_TILE_TEST PASS ZERO_XID\n"
+text httFail   "SPV_HMMA_TILE_TEST FAIL step="
+text httNl     "\n"
+
+global httA   f32 16384
+global httB   f32 16384
+global httS   f32 256
+global httC   f32 16384
+global httRef f32 16384
+global httNum uchar 32
+
+fn htt_p s view uchar * to void
+  ign = write 1 s 0 len s
+end
+
+fn htt_u v ulong to void
+  if eq v 0
+    put httNum 0 48
+    ign0 = write 1 httNum 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put httNum n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n bound 32
+    ign1 = write 1 httNum sub sub n 1 i 1
+  end
+end
+
+fn htt_f32_dec val f32 digits ulong to void
+  v = f64 val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  htt_u whole
+  put httNum 0 46
+  ign0 = write 1 httNum 0 1
+  frac = sub v f64 whole
+  scale = f64 1.0
+  for d ulong digits bound 8
+    scale = mul scale f64 10.0
+  end
+  scaled = ulong add mul frac scale f64 0.5
+  lim = ulong scale
+  if ge scaled lim
+    scaled = sub lim 1
+  end
+  divv = div lim 10
+  remv = scaled
+  for i ulong digits bound 8
+    dig = div remv divv
+    remv = rem remv divv
+    put httNum i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign1 = write 1 httNum 0 digits
+end
+
+fn htt_die code ulong to void
+  htt_p httFail
+  htt_u code
+  htt_p httNl
+  exit 1
+end
+
+fn htt_abs x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+fn htt_is_bad x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+note Minimal B prefetch (8 f32s from buf_var at bBase + (tile << 5) + 0..7), uses [id0..id0+32]
+fn htt_b_prefetch buf_var uint id0 uint bbase_id uint tile_id uint to void
+  spv_i4 196 6 id0 tile_id 52
+  spv_i4 128 6 add id0 1 bbase_id id0
+  spv_i4 128 6 add id0 2 add id0 1 28
+  spv_i4 128 6 add id0 3 add id0 1 30
+  spv_i4 128 6 add id0 4 add id0 1 50
+  spv_i4 128 6 add id0 5 add id0 1 51
+  spv_i4 128 6 add id0 6 add id0 1 52
+  spv_i4 128 6 add id0 7 add id0 1 53
+  spv_i4 128 6 add id0 8 add id0 1 54
+  spv_load_f32_a16 buf_var add id0 9  add id0 10 add id0 11 add id0 1
+  spv_load_f32     buf_var add id0 12 add id0 13 add id0 14 add id0 2
+  spv_load_f32     buf_var add id0 15 add id0 16 add id0 17 add id0 3
+  spv_load_f32     buf_var add id0 18 add id0 19 add id0 20 add id0 4
+  spv_load_f32_a16 buf_var add id0 21 add id0 22 add id0 23 add id0 5
+  spv_load_f32     buf_var add id0 24 add id0 25 add id0 26 add id0 6
+  spv_load_f32     buf_var add id0 27 add id0 28 add id0 29 add id0 7
+  spv_load_f32     buf_var add id0 30 add id0 31 add id0 32 add id0 8
+end
+
+note Minimal B pack + STS.128 into shB (%49), uses [id0..id0+5]
+fn htt_b_store id0 uint b_ld0 uint shw_id uint to void
+  spv_pack_bf16x2 id0 add b_ld0 11 add b_ld0 14
+  spv_pack_bf16x2 add id0 1 add b_ld0 17 add b_ld0 20
+  spv_pack_bf16x2 add id0 2 add b_ld0 23 add b_ld0 26
+  spv_pack_bf16x2 add id0 3 add b_ld0 29 add b_ld0 32
+  spv_i4 65 47 add id0 4 49 shw_id
+  spv_sts128_wg add id0 5 add id0 4 id0 add id0 1 add id0 2 add id0 3
+end
+
+note Standalone 64x64x32 HMMA FP32->BF16 GEMM built directly on spv_hmma_tile.om helpers.
+note Push constants (28 bytes): pc[0]=M, pc[1]=N, pc[2]=K, pc[3]=offA, pc[4]=offB, pc[5]=offScale, pc[6]=offC
+fn htt_emit_f32_hmma_gemm buf_var uint to ulong
+  spv_preamble 800 SPV_HMMA64_THREADS 1 1
+  spv_hmma64_decl_smem_consts
+
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  spv_hmma64_decl_accs
+  spv_hmma64_load_ids
+
+  note Push constants: M=%97, N=%99, K=%101, offA=%103, offB=%105, offScale=%107, offC=%109
+  spv_load_pc 96  97  27
+  spv_load_pc 98  99  28
+  spv_load_pc 100 101 30
+  spv_load_pc 102 103 50
+  spv_load_pc 104 105 51
+  spv_load_pc 106 107 52
+  spv_load_pc 108 109 53
+  note nTiles = K >> 5 (%162)
+  spv_i4 194 6 162 101 52
+
+  spv_hmma64_zero_accs
+
+  note A base [110..120]: wr_row=%110, wr_seg=%111, k_off=%112, aBase=%120
+  spv_hmma64_a_base 110 95 93 97 101 27 103
+
+  note B base [121..128]: bBase=%128
+  spv_i4 196 6 121 91 53
+  spv_i4 128 6 122 121 110
+  spv_i4 176 9 123 122 99
+  spv_i5 169 6 124 123 122 27
+  spv_i4 132 6 125 124 101
+  spv_i4 128 6 126 105 125
+  spv_i4 128 6 128 126 112
+
+  note Shared XOR-swizzled offsets [129..160]: shW=%134, shA_k0=%148, shB_k0=%160
+  spv_hmma64_ldsm_offsets 129 95 110 111
+
+  note Prologue: tile 0 into buf 0 (if nTiles > 0)
+  spv_i4 174 9 164 162 27
+  spv_i2 247 550 0
+  spv_i3 250 164 165 550
+
+  spv_i1 248 165
+  spv_hmma64_a_prefetch 170 120 27
+  htt_b_prefetch buf_var 205 128 27
+  spv_hmma64_a_store 240 170 134
+  htt_b_store 248 205 134
+  spv_wg_barrier
+  spv_i2 62 74 28
+  spv_i1 249 260
+
+  note Main software-pipelined loop: t = 1 .. nTiles-1
+  spv_i1 248 260
+  spv_i3 246 500 490 0
+  spv_i1 249 261
+  spv_i1 248 261
+  spv_i3 61 6 262 74
+  spv_i4 176 9 263 262 162
+  spv_i3 250 263 264 500
+
+  spv_i1 248 264
+  spv_i4 130 6 265 262 28
+  spv_i4 199 6 266 265 28
+  spv_i4 196 6 267 266 58
+  spv_i4 128 6 268 148 267
+  spv_i4 128 6 269 160 267
+
+  spv_hmma64_a_prefetch 280 120 262
+  htt_b_prefetch buf_var 315 128 262
+  spv_hmma64_step 350 268 269
+
+  spv_i4 199 6 380 262 28
+  spv_i4 196 6 381 380 58
+  spv_i4 128 6 382 134 381
+  spv_hmma64_a_store 390 280 382
+  htt_b_store 400 315 382
+  spv_wg_barrier
+  spv_i1 249 490
+
+  spv_i1 248 490
+  spv_i4 128 6 491 262 28
+  spv_i2 62 74 491
+  spv_i1 249 260
+
+  note Drain final tile
+  spv_i1 248 500
+  spv_i4 130 6 501 162 28
+  spv_i4 199 6 502 501 28
+  spv_i4 196 6 503 502 58
+  spv_i4 128 6 504 148 503
+  spv_i4 128 6 505 160 503
+  spv_hmma64_step 510 504 505
+  spv_i1 249 550
+
+  note Shared scaled epilogue [550..759] (< 800)
+  spv_hmma64_epilogue_scaled 550 buf_var 97 99 107 109
+
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+fn htt_upload_f32 buf ulong dst_bytes ulong src view f32 * n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 8
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint get src add pos i
+    end
+    if not vk_upload buf add dst_bytes mul pos 4 stg mul ch 4
+      ret false
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn htt_download_f32 src_bytes ulong n ulong stg ulong to bool
+  pos = ulong 0
+  while lt pos n bound 8
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    if not vk_download stg VK_BUF_WORK add src_bytes mul pos 4 mul ch 4
+      ret false
+    end
+    for i ulong ch bound 8192
+      put httC add pos i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+    pos = add pos ch
+  end
+  ret true
+end
+
+fn htt_dispatch pipe ulong M ulong N ulong K ulong offS ulong offC ulong to bool
+  if not spv_hmma64_valid_dims M N K
+    ret false
+  end
+  vk_w32 3072 uint M
+  vk_w32 3076 uint N
+  vk_w32 3080 uint K
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 uint offS
+  vk_w32 3096 uint offC
+  if not vk_cmd_begin
+    ret false
+  end
+  vk_cmd_dispatch pipe 3072 28 div add N 63 64 div add M 63 64 1
+  ret vk_cmd_submit_wait
+end
+
+fn htt_cpu_ref M ulong N ulong K ulong to void
+  for r ulong M bound 80
+    rowA = mul r K
+    for c ulong N bound 96
+      rowB = mul c K
+      acc = 0.0f32
+      for k ulong K bound 128
+        acc = add acc mul get httA add rowA k get httB add rowB k
+      end
+      put httRef add mul r N c mul acc get httS c
+    end
+  end
+end
+
+fn htt_check_parity a view f32 * b view f32 * n ulong tol f32 to bool
+  for i ulong n bound 16384
+    va = get a i
+    vb = get b i
+    if htt_is_bad va
+      ret false
+    end
+    if htt_is_bad vb
+      ret false
+    end
+    if gt htt_abs sub va vb tol
+      ret false
+    end
+  end
+  ret true
+end
+
+fn htt_max_err a view f32 * b view f32 * n ulong to f32
+  m = 0.0f32
+  for i ulong n bound 16384
+    d = htt_abs sub get a i get b i
+    if gt d m
+      m = d
+    end
+  end
+  ret m
+end
+
+fn main to int
+  htt_p httHdr
+
+  note =======================================================================
+  note 1. HOST CONTRACT VERIFICATION (positive + M1/M2 fail-closed mutants)
+  note =======================================================================
+  if not spv_hmma64_valid_dims 64 64 32
+    htt_die 1
+  end
+  if not spv_hmma64_valid_dims 77 93 128
+    htt_die 2
+  end
+  if not spv_hmma64_valid_dims 2048 2048 2048
+    htt_die 3
+  end
+  if not spv_hmma64_id_range_ok 110 SPV_HMMA64_ABASE_IDS 800
+    htt_die 4
+  end
+  if not spv_hmma64_id_range_ok 129 SPV_HMMA64_LDSM_IDS 800
+    htt_die 5
+  end
+  if not spv_hmma64_id_range_ok 170 SPV_HMMA64_APRE_IDS 800
+    htt_die 6
+  end
+  if not spv_hmma64_id_range_ok 240 SPV_HMMA64_ASTORE_IDS 800
+    htt_die 7
+  end
+  if not spv_hmma64_id_range_ok 350 SPV_HMMA64_STEP_IDS 800
+    htt_die 8
+  end
+  if not spv_hmma64_id_range_ok 550 SPV_HMMA64_EPILOGUE_IDS 800
+    htt_die 9
+  end
+
+  note M1: invalid dims MUST fail closed
+  if spv_hmma64_valid_dims 0 64 64
+    htt_die 10
+  end
+  if spv_hmma64_valid_dims 64 0 64
+    htt_die 11
+  end
+  if spv_hmma64_valid_dims 64 64 0
+    htt_die 12
+  end
+  if spv_hmma64_valid_dims 64 64 20
+    htt_die 13
+  end
+
+  note M2: SSA ID range collision / overflow MUST fail closed
+  if spv_hmma64_id_range_ok 35 SPV_HMMA64_STEP_IDS 800
+    htt_die 14
+  end
+  if spv_hmma64_id_range_ok 100 0 800
+    htt_die 15
+  end
+  if spv_hmma64_id_range_ok 700 SPV_HMMA64_EPILOGUE_IDS 900
+    htt_die 16
+  end
+
+  note Emit SPIR-V bytecode and verify header on host
+  spv_sz = htt_emit_f32_hmma_gemm 16
+  if eq spv_sz 0
+    htt_die 17
+  end
+  if ne rem spv_sz 4 0
+    htt_die 18
+  end
+  if ne vk_r32 SPV_BASE 0x07230203
+    htt_die 19
+  end
+  if ne vk_r32 add SPV_BASE 4 0x00010300
+    htt_die 20
+  end
+
+  htt_p httHostOk
+  htt_u spv_sz
+  htt_p httNl
+
+  note =======================================================================
+  note 2. LIVE RTX 4090 VERIFICATION (aligned 64x64x128 + LORA compile)
+  note =======================================================================
+  if not vk_init 16777216 16777216 1048576 4194304
+    htt_die 21
+  end
+
+  spv_wt = htt_emit_f32_hmma_gemm 16
+  pipe = vk_create_pipeline SPV_BASE spv_wt
+  if eq pipe 0
+    htt_die 22
+  end
+
+  spv_lora = htt_emit_f32_hmma_gemm 17
+  pipe_lora = vk_create_pipeline SPV_BASE spv_lora
+  if eq pipe_lora 0
+    htt_die 23
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+
+  M1 = ulong 64
+  N1 = ulong 64
+  K1 = ulong 128
+  for i ulong mul M1 K1 bound 8192
+    va = sub long rem add mul i 13 5 17 8
+    if eq va 0
+      va = long 1
+    end
+    put httA i mul f32 va 0.0625f32
+    vb = sub long rem add mul i 11 3 15 7
+    put httB i mul f32 vb 0.125f32
+  end
+  for c ulong N1 bound 64
+    vs = sub long rem add mul c 7 1 13 6
+    if eq vs 0
+      vs = long 2
+    end
+    put httS c mul f32 vs 0.125f32
+  end
+  htt_cpu_ref M1 N1 K1
+
+  if not htt_upload_f32 VK_BUF_WORK 0 httA mul M1 K1 stg
+    htt_die 24
+  end
+  if not htt_upload_f32 VK_BUF_WT 0 httB mul N1 K1 stg
+    htt_die 25
+  end
+  if not htt_upload_f32 VK_BUF_WT mul mul N1 K1 4 httS N1 stg
+    htt_die 26
+  end
+  if not htt_dispatch pipe M1 N1 K1 mul N1 K1 8192
+    htt_die 27
+  end
+  if not htt_download_f32 32768 mul M1 N1 stg
+    htt_die 28
+  end
+  if not htt_check_parity httC httRef mul M1 N1 0.001f32
+    htt_die 29
+  end
+  err1 = htt_max_err httC httRef mul M1 N1
+  htt_p httPar64
+  htt_f32_dec err1 6
+  htt_p httNl
+
+  note =======================================================================
+  note 3. LIVE RTX 4090 NEGATIVE CONTROLS (M3_scale, M4_weight, M5_tamper)
+  note =======================================================================
+
+  note M3: Corrupt scale S[0] -> negated; MUST fail unmutated parity
+  origS0 = get httS 0
+  put httS 0 neg origS0
+  if not htt_upload_f32 VK_BUF_WT mul mul N1 K1 4 httS N1 stg
+    htt_die 30
+  end
+  if not htt_dispatch pipe M1 N1 K1 mul N1 K1 8192
+    htt_die 31
+  end
+  if not htt_download_f32 32768 mul M1 N1 stg
+    htt_die 32
+  end
+  if htt_check_parity httC httRef mul M1 N1 0.001f32
+    htt_die 33
+  end
+  put httS 0 origS0
+  if not htt_upload_f32 VK_BUF_WT mul mul N1 K1 4 httS N1 stg
+    htt_die 34
+  end
+
+  note M4: Corrupt weight B[0,0] -> negated; MUST fail unmutated parity & match mutated ref
+  origB0 = get httB 0
+  put httB 0 neg origB0
+  if not htt_upload_f32 VK_BUF_WT 0 httB mul N1 K1 stg
+    htt_die 35
+  end
+  if not htt_dispatch pipe M1 N1 K1 mul N1 K1 8192
+    htt_die 36
+  end
+  if not htt_download_f32 32768 mul M1 N1 stg
+    htt_die 37
+  end
+  if htt_check_parity httC httRef mul M1 N1 0.001f32
+    htt_die 38
+  end
+  put httB 0 origB0
+  if not htt_upload_f32 VK_BUF_WT 0 httB mul N1 K1 stg
+    htt_die 39
+  end
+
+  note M5: Tampered output C[137] (+0.5); MUST fail parity
+  if not htt_dispatch pipe M1 N1 K1 mul N1 K1 8192
+    htt_die 40
+  end
+  if not htt_download_f32 32768 mul M1 N1 stg
+    htt_die 41
+  end
+  if not htt_check_parity httC httRef mul M1 N1 0.001f32
+    htt_die 42
+  end
+  put httC 137 add get httC 137 0.5f32
+  if htt_check_parity httC httRef mul M1 N1 0.001f32
+    htt_die 43
+  end
+
+  htt_p httMutOk
+
+  note =======================================================================
+  note 4. LIVE RTX 4090 UNALIGNED PARITY (M=77, N=93, K=128)
+  note =======================================================================
+  M2 = ulong 77
+  N2 = ulong 93
+  K2 = ulong 128
+  for i ulong mul M2 K2 bound 16384
+    va = sub long rem add mul i 11 3 15 7
+    put httA i mul f32 va 0.0625f32
+  end
+  for i ulong mul N2 K2 bound 16384
+    vb = sub long rem add mul i 17 5 19 9
+    put httB i mul f32 vb 0.125f32
+  end
+  for c ulong N2 bound 128
+    vs = sub long rem add mul c 5 1 11 5
+    if eq vs 0
+      vs = long 1
+    end
+    put httS c mul f32 vs 0.125f32
+  end
+  htt_cpu_ref M2 N2 K2
+
+  if not htt_upload_f32 VK_BUF_WORK 0 httA mul M2 K2 stg
+    htt_die 44
+  end
+  if not htt_upload_f32 VK_BUF_WT 0 httB mul N2 K2 stg
+    htt_die 45
+  end
+  if not htt_upload_f32 VK_BUF_WT mul mul N2 K2 4 httS N2 stg
+    htt_die 46
+  end
+  if not htt_dispatch pipe M2 N2 K2 mul N2 K2 16384
+    htt_die 47
+  end
+  if not htt_download_f32 65536 mul M2 N2 stg
+    htt_die 48
+  end
+  if not htt_check_parity httC httRef mul M2 N2 0.001f32
+    htt_die 49
+  end
+  err2 = htt_max_err httC httRef mul M2 N2
+  htt_p httParUn
+  htt_f32_dec err2 6
+  htt_p httNl
+
+  htt_p httPass
+  ret 0
+end

@@ -176,6 +176,7 @@ flux3-worker	src	src/gpu/spv_diff_b.om
 flux3-worker	src	src/gpu/spv_gguf.om
 flux3-worker	src	src/gpu/spv_dit.om
 flux3-worker	src	src/gpu/spv_flash_attn.om
+flux3-worker	src	src/gpu/spv_hmma_tile.om
 flux3-worker	src	src/gpu/spv_fp8.om
 flux3-worker	src	src/gpu/spv_nvfp4.om
 flux3-worker	src	src/gpu/spv_dit_ops.om
@@ -217,6 +218,7 @@ ltx25-worker	src	src/gpu/spv_diff_b.om
 ltx25-worker	src	src/gpu/spv_gguf.om
 ltx25-worker	src	src/gpu/spv_dit.om
 ltx25-worker	src	src/gpu/spv_flash_attn.om
+ltx25-worker	src	src/gpu/spv_hmma_tile.om
 ltx25-worker	src	src/gpu/spv_fp8.om
 ltx25-worker	src	src/gpu/spv_nvfp4.om
 ltx25-worker	src	src/gpu/spv_dit_ops.om
@@ -256,6 +258,7 @@ flux3-vk-worker	src	src/gpu/spv_diff_b.om
 flux3-vk-worker	src	src/gpu/spv_gguf.om
 flux3-vk-worker	src	src/gpu/spv_dit.om
 flux3-vk-worker	src	src/gpu/spv_flash_attn.om
+flux3-vk-worker	src	src/gpu/spv_hmma_tile.om
 flux3-vk-worker	src	src/gpu/spv_fp8.om
 flux3-vk-worker	src	src/gpu/spv_nvfp4.om
 flux3-vk-worker	src	src/gpu/spv_dit_ops.om
@@ -294,6 +297,7 @@ ltx25-vk-worker	src	src/gpu/spv_diff_b.om
 ltx25-vk-worker	src	src/gpu/spv_gguf.om
 ltx25-vk-worker	src	src/gpu/spv_dit.om
 ltx25-vk-worker	src	src/gpu/spv_flash_attn.om
+ltx25-vk-worker	src	src/gpu/spv_hmma_tile.om
 ltx25-vk-worker	src	src/gpu/spv_fp8.om
 ltx25-vk-worker	src	src/gpu/spv_nvfp4.om
 ltx25-vk-worker	src	src/gpu/spv_dit_ops.om
@@ -355,6 +359,7 @@ gpu-bench	src	src/gpu/spv_sm89_cc.om
 gpu-bench	src	src/gpu/qmd_v3.om
 gpu-bench	src	src/gpu/spv_asm.om
 gpu-bench	src	src/gpu/fp8_nvfp4.om
+gpu-bench	src	src/gpu/spv_hmma_tile.om
 gpu-bench	src	src/gpu/spv_fp8.om
 gpu-bench	src	src/gpu/spv_nvfp4.om
 gpu-bench	src	src/gpu/spv_flash_attn.om

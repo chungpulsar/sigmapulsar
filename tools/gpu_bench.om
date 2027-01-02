@@ -24,14 +24,21 @@ const GB_KERN_DIT_RMS ulong 6
 const GB_KERN_DIT_ROPE ulong 7
 const GB_KERN_DIT_SWI ulong 8
 const GB_KERN_DIT_ADA ulong 9
+const GB_KERN_FP8_HMMA ulong 10
+const GB_KERN_NVFP4_HMMA ulong 11
+const GB_KERN_FA_HMMA128 ulong 12
 
 const GB_MAX_ITERS ulong 10000
 const GB_MAX_WARMUP ulong 1000
 
+const GB_HMMA_DIM ulong 1024
 const GB_FA_SEQ ulong 64
 const GB_FA_HD ulong 32
 const GB_FA128_SEQ ulong 128
 const GB_FA128_HD ulong 128
+const GB_FA_HMMA_SEQ ulong 256
+const GB_FA_HMMA_HD ulong 128
+const GB_FA_HMMA_ELEMS ulong 32768
 const GB_FA_MAX_ELEMS ulong 16384
 const GB_FA_CHUNK_ELEMS ulong 8192
 
@@ -49,8 +56,8 @@ global gb_fp8B uchar 8192
 global gb_fp8S f32 64
 global gb_fp8C f32 4096
 
-text gb_t_help "Usage: gpu-bench [--run] [--kernel all|fp8_gemm|nvfp4_gemm|flash_attn_noncausal|flash_attn_causal|flash_attn_d128|ditop_rmsnorm|ditop_rope|ditop_swiglu|ditop_adaln_zero] [--iters N] [--warmup N] | --list | --help\nRuns live SM_89 GPU kernel microbenchmarks with CPU oracle parity verification and emits TSV.\n"
-text gb_t_list "fp8_gemm\nnvfp4_gemm\nflash_attn_noncausal\nflash_attn_causal\nflash_attn_d128\nditop_rmsnorm\nditop_rope\nditop_swiglu\nditop_adaln_zero\n"
+text gb_t_help "Usage: gpu-bench [--run] [--kernel all|fp8_gemm|nvfp4_gemm|flash_attn_noncausal|flash_attn_causal|flash_attn_d128|ditop_rmsnorm|ditop_rope|ditop_swiglu|ditop_adaln_zero|fp8_hmma|nvfp4_hmma|flash_attn_hmma_d128] [--iters N] [--warmup N] | --list | --help\nRuns live SM_89 GPU kernel microbenchmarks with CPU oracle parity verification and emits TSV.\n"
+text gb_t_list "fp8_gemm\nnvfp4_gemm\nflash_attn_noncausal\nflash_attn_causal\nflash_attn_d128\nditop_rmsnorm\nditop_rope\nditop_swiglu\nditop_adaln_zero\nfp8_hmma\nnvfp4_hmma\nflash_attn_hmma_d128\n"
 text gb_t_hdr "kernel\tm\tn\tk\titers\tus_per_iter\tverdict\n"
 
 text gb_t_f_help "--help"
@@ -71,6 +78,9 @@ text gb_t_k_rms "ditop_rmsnorm"
 text gb_t_k_rope "ditop_rope"
 text gb_t_k_swi "ditop_swiglu"
 text gb_t_k_ada "ditop_adaln_zero"
+text gb_t_k_fp8_hmma "fp8_hmma"
+text gb_t_k_nvfp4_hmma "nvfp4_hmma"
+text gb_t_k_fa_hmma128 "flash_attn_hmma_d128"
 
 text gb_t_nvctl "/dev/nvidiactl"
 text gb_t_tab "\t"
@@ -1106,6 +1116,509 @@ fn gb_bench_ditop_adaln_zero warmup ulong iters ulong to int
   ret 1
 end
 
+fn gb_fp8_hmma_a idx ulong to f32
+  v = sub long rem add mul idx 13 7 17 8
+  if eq v 0
+    v = long 1
+  end
+  ret mul f32 v 0.03125f32
+end
+
+fn gb_fp8_hmma_b idx ulong to uchar
+  mag = add 24 rem add mul idx 11 5 48
+  sgn = shl and idx 1 7
+  ret uchar or sgn mag
+end
+
+fn gb_fp8_hmma_s c ulong to f32
+  sv = sub long rem add mul c 7 3 13 6
+  if eq sv 0
+    sv = long 2
+  end
+  ret mul f32 sv 0.0625f32
+end
+
+fn gb_fp8_hmma_ref r ulong c ulong K ulong to f32
+  acc = 0.0f32
+  rowA = mul r K
+  rowB = mul c K
+  for k ulong K bound 1024
+    a = gb_fp8_hmma_a add rowA k
+    w = fp8_e4m3_decode_f32 gb_fp8_hmma_b add rowB k
+    acc = add acc mul a w
+  end
+  ret mul acc gb_fp8_hmma_s c
+end
+
+fn gb_bench_fp8_hmma warmup ulong iters ulong to int
+  spv_sz = emit_fp8_e4m3_hmma
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+  M = GB_HMMA_DIM
+  N = GB_HMMA_DIM
+  K = GB_HMMA_DIM
+  K4 = div K 4
+  aElems = mul M K
+  bBytes = mul N K
+  offS = div bBytes 4
+  offC = aElems
+
+  pos = ulong 0
+  while lt pos aElems bound 256
+    ch = sub aElems pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint gb_fp8_hmma_a add pos i
+    end
+    if not vk_upload VK_BUF_WORK mul pos 4 stg mul ch 4
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    pos = add pos ch
+  end
+
+  pos = ulong 0
+  while lt pos bBytes bound 64
+    ch = sub bBytes pos
+    if gt ch 32768
+      ch = ulong 32768
+    end
+    for i ulong ch bound 32768
+      put vkIo add 16384 i gb_fp8_hmma_b add pos i
+    end
+    if not vk_upload VK_BUF_WT pos stg ch
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    pos = add pos ch
+  end
+
+  for c ulong N bound 1024
+    vk_w32 add 16384 mul c 4 bitcast uint gb_fp8_hmma_s c
+  end
+  if not vk_upload VK_BUF_WT bBytes stg mul N 4
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  vk_w32 3072 uint M
+  vk_w32 3076 uint N
+  vk_w32 3080 uint K4
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 uint offS
+  vk_w32 3096 uint offC
+
+  gx = div add N 63 64
+  gy = div add M 63 64
+
+  for w ulong warmup bound 1000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 SPVFP8_PC_BYTES gx gy 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+
+  t0 = monons
+  for it ulong iters bound 10000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 SPVFP8_PC_BYTES gx gy 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+  t1 = monons
+  el = ulong 0
+  if gt t1 t0
+    el = ulong sub t1 t0
+  end
+
+  cHead = new f32 8192 0.0f32
+  cTail = new f32 8192 0.0f32
+  if not vk_download stg VK_BUF_WORK mul offC 4 32768
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  for i ulong 8192 bound 8192
+    put cHead i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  tailOff = sub mul M N 8192
+  if not vk_download stg VK_BUF_WORK mul add offC tailOff 4 32768
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  for i ulong 8192 bound 8192
+    put cTail i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+
+  ok = true
+  for i ulong 8192 bound 8192
+    if or gb_is_nan_or_inf get cHead i gb_is_nan_or_inf get cTail i
+      ok = false
+    end
+  end
+  for c ulong 64 bound 64
+    got0 = get cHead c
+    ref0 = gb_fp8_hmma_ref 0 c K
+    if ge fp8_abs_f32 sub got0 ref0 0.05f32
+      ok = false
+    end
+    tc = add sub N 64 c
+    got1 = get cTail add ulong 8128 c
+    ref1 = gb_fp8_hmma_ref sub M 1 tc K
+    if ge fp8_abs_f32 sub got1 ref1 0.05f32
+      ok = false
+    end
+  end
+
+  gb_emit_row gb_t_k_fp8_hmma M N K iters el ok
+  if ok
+    ret 0
+  end
+  ret 1
+end
+
+fn gb_nv4_hmma_a idx ulong to f32
+  va = sub long rem add mul idx 13 5 17 8
+  ret mul f32 va 0.0625f32
+end
+
+fn gb_nv4_hmma_bbyte idx ulong to uchar
+  lo = and add mul idx 7 3 15
+  hi = and add mul idx 11 5 15
+  ret uchar or lo shl hi 4
+end
+
+fn gb_nv4_hmma_bsc idx ulong to uchar
+  ret uchar add 0x28 mul rem idx 4 8
+end
+
+fn gb_nv4_hmma_ref r ulong c ulong K ulong to f32
+  acc = 0.0f32
+  rowA = mul r K
+  rowB = mul c K
+  rowSc = mul c div K 16
+  for k ulong K bound 1024
+    a = gb_nv4_hmma_a add rowA k
+    bidx = add rowB k
+    bb = gb_nv4_hmma_bbyte shr bidx 1
+    nib = and bb 15
+    if ne and bidx 1 0
+      nib = and shr bb 4 15
+    end
+    bsc = fp8_e4m3_decode_f32 gb_nv4_hmma_bsc add rowSc shr k 4
+    w = mul nvfp4_e2m1_decode_nibble nib bsc
+    acc = add acc mul a w
+  end
+  ret mul acc 0.01f32
+end
+
+fn gb_bench_nvfp4_hmma warmup ulong iters ulong to int
+  spv_sz = emit_nvfp4_hmma
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  base = get vkState 14
+  stg = add base 16384
+  M = GB_HMMA_DIM
+  N = GB_HMMA_DIM
+  K = GB_HMMA_DIM
+  K16 = div K 16
+  aElems = mul M K
+  bDataBytes = shr mul N K 1
+  bScBytes = mul N K16
+  bTotalBytes = add bDataBytes bScBytes
+  offBSc_u32 = shr bDataBytes 2
+  offSc_u32 = shr bTotalBytes 2
+  offC = aElems
+
+  pos = ulong 0
+  while lt pos aElems bound 256
+    ch = sub aElems pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      vk_w32 add 16384 mul i 4 bitcast uint gb_nv4_hmma_a add pos i
+    end
+    if not vk_upload VK_BUF_WORK mul pos 4 stg mul ch 4
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    pos = add pos ch
+  end
+
+  pos = ulong 0
+  while lt pos bDataBytes bound 32
+    ch = sub bDataBytes pos
+    if gt ch 32768
+      ch = ulong 32768
+    end
+    for i ulong ch bound 32768
+      put vkIo add 16384 i gb_nv4_hmma_bbyte add pos i
+    end
+    if not vk_upload VK_BUF_WT pos stg ch
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    pos = add pos ch
+  end
+
+  pos = ulong 0
+  while lt pos bScBytes bound 8
+    ch = sub bScBytes pos
+    if gt ch 32768
+      ch = ulong 32768
+    end
+    for i ulong ch bound 32768
+      put vkIo add 16384 i gb_nv4_hmma_bsc add pos i
+    end
+    if not vk_upload VK_BUF_WT add bDataBytes pos stg ch
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    pos = add pos ch
+  end
+
+  for i ulong N bound 1024
+    vk_w32 add 16384 mul i 4 bitcast uint 0.01f32
+  end
+  if not vk_upload VK_BUF_WT bTotalBytes stg mul N 4
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  vk_w32 3072 uint M
+  vk_w32 3076 uint N
+  vk_w32 3080 uint K16
+  vk_w32 3084 0
+  vk_w32 3088 0
+  vk_w32 3092 uint offBSc_u32
+  vk_w32 3096 uint offSc_u32
+  vk_w32 3100 uint offC
+
+  gx = div add N 63 64
+  gy = div add M 63 64
+
+  for w ulong warmup bound 1000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 SPVNV4_PC_BYTES gx gy 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+
+  t0 = monons
+  for it ulong iters bound 10000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 SPVNV4_PC_BYTES gx gy 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+  t1 = monons
+  el = ulong 0
+  if gt t1 t0
+    el = ulong sub t1 t0
+  end
+
+  cHead = new f32 8192 0.0f32
+  cTail = new f32 8192 0.0f32
+  if not vk_download stg VK_BUF_WORK mul offC 4 32768
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  for i ulong 8192 bound 8192
+    put cHead i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+  tailOff = sub mul M N 8192
+  if not vk_download stg VK_BUF_WORK mul add offC tailOff 4 32768
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  for i ulong 8192 bound 8192
+    put cTail i bitcast f32 vk_r32 add 16384 mul i 4
+  end
+
+  ok = true
+  for i ulong 8192 bound 8192
+    if or gb_is_nan_or_inf get cHead i gb_is_nan_or_inf get cTail i
+      ok = false
+    end
+  end
+  for c ulong 64 bound 64
+    got0 = get cHead c
+    ref0 = gb_nv4_hmma_ref 0 c K
+    if ge fp8_abs_f32 sub got0 ref0 0.05f32
+      ok = false
+    end
+    tc = add sub N 64 c
+    got1 = get cTail add ulong 8128 c
+    ref1 = gb_nv4_hmma_ref sub M 1 tc K
+    if ge fp8_abs_f32 sub got1 ref1 0.05f32
+      ok = false
+    end
+  end
+
+  gb_emit_row gb_t_k_nvfp4_hmma M N K iters el ok
+  if ok
+    ret 0
+  end
+  ret 1
+end
+
+fn gb_bench_flash_attn_hmma128 warmup ulong iters ulong to int
+  spv_sz = emit_flash_attn_hmma128
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  seq_len = GB_FA_HMMA_SEQ
+  hd = GB_FA_HMMA_HD
+  elems = GB_FA_HMMA_ELEMS
+  q = new f32 32768 0.0f32
+  k = new f32 32768 0.0f32
+  v = new f32 32768 0.0f32
+  o_gpu = new f32 32768 0.0f32
+  o_ref = new f32 32768 0.0f32
+
+  for i ulong elems bound 32768
+    q_i = sub long rem add mul i 17 5 23 11
+    k_i = sub long rem add mul i 31 11 29 14
+    v_i = sub long rem add mul i 13 7 19 9
+    put q i mul f32 q_i 0.08f32
+    put k i mul f32 k_i 0.07f32
+    put v i mul f32 v_i 0.11f32
+  end
+
+  off_k = elems
+  off_v = mul elems 2
+  off_o = mul elems 3
+
+  base = get vkState 14
+  stg = add base 16384
+  if not gb_fa_upload q 0 elems stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  if not gb_fa_upload k off_k elems stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  if not gb_fa_upload v off_v elems stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  scale_f32 = f32 div f64 1.0 ditop_sqrt_f64 f64 hd
+  scale_bits = bitcast uint scale_f32
+
+  vk_w32 3072 0
+  vk_w32 3076 uint off_k
+  vk_w32 3080 uint off_v
+  vk_w32 3084 uint off_o
+  vk_w32 3088 uint seq_len
+  vk_w32 3092 uint seq_len
+  vk_w32 3096 1
+  vk_w32 3100 1
+  vk_w32 3104 scale_bits
+
+  gx = div add seq_len 63 64
+
+  for w ulong warmup bound 1000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 36 gx 1 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+
+  t0 = monons
+  for it ulong iters bound 10000
+    if not vk_cmd_begin
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+    vk_cmd_dispatch pipe 3072 36 gx 1 1
+    if not vk_cmd_submit_wait
+      gb_puts 2 gb_t_err_exec
+      ret 1
+    end
+  end
+  t1 = monons
+  el = ulong 0
+  if gt t1 t0
+    el = ulong sub t1 t0
+  end
+
+  if not gb_fa_download o_gpu off_o elems stg
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  if ne ditop_flash_config long seq_len long hd 16 16 0 DITOP_OK
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+  if ne ditop_flash_attn_f32 o_ref q k v DITOP_OK
+    gb_puts 2 gb_t_err_exec
+    ret 1
+  end
+
+  ok = true
+  for i ulong elems bound 32768
+    got = get o_gpu i
+    if gb_is_nan_or_inf got
+      ok = false
+    else
+      err = fp8_abs_f32 sub got get o_ref i
+      if ge err 0.002f32
+        ok = false
+      end
+    end
+  end
+
+  gb_emit_row gb_t_k_fa_hmma128 seq_len seq_len hd iters el ok
+  if ok
+    ret 0
+  end
+  ret 1
+end
+
 fn gb_parse_kernel buf view uchar * blen ulong to long
   if gb_streq buf blen gb_t_k_all
     ret long GB_KERN_ALL
@@ -1136,6 +1649,15 @@ fn gb_parse_kernel buf view uchar * blen ulong to long
   end
   if gb_streq buf blen gb_t_k_ada
     ret long GB_KERN_DIT_ADA
+  end
+  if gb_streq buf blen gb_t_k_fp8_hmma
+    ret long GB_KERN_FP8_HMMA
+  end
+  if gb_streq buf blen gb_t_k_nvfp4_hmma
+    ret long GB_KERN_NVFP4_HMMA
+  end
+  if gb_streq buf blen gb_t_k_fa_hmma128
+    ret long GB_KERN_FA_HMMA128
   end
   ret -1
 end
@@ -1295,6 +1817,21 @@ fn main to int
   end
   if or eq kern GB_KERN_ALL eq kern GB_KERN_DIT_ADA
     if ne gb_bench_ditop_adaln_zero warmup iters 0
+      rc = int 1
+    end
+  end
+  if or eq kern GB_KERN_ALL eq kern GB_KERN_FP8_HMMA
+    if ne gb_bench_fp8_hmma warmup iters 0
+      rc = int 1
+    end
+  end
+  if or eq kern GB_KERN_ALL eq kern GB_KERN_NVFP4_HMMA
+    if ne gb_bench_nvfp4_hmma warmup iters 0
+      rc = int 1
+    end
+  end
+  if or eq kern GB_KERN_ALL eq kern GB_KERN_FA_HMMA128
+    if ne gb_bench_flash_attn_hmma128 warmup iters 0
       rc = int 1
     end
   end

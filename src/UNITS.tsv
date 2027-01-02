@@ -39,6 +39,7 @@ src/gpu/spv_diff_b.om	gpu_spirv13_diffusion_b	PURE_OMEGA_TEST
 src/gpu/spv_dit.om	gpu_spirv13_dit_kernels	GPU_FEATURE_MATRIX_TEST
 src/gpu/spv_dit_ops.om	gpu_spirv13_shared_dit_ops	PURE_OMEGA_TEST
 src/gpu/spv_flash_attn.om	gpu_spirv13_tiled_flash_attn2	PURE_OMEGA_TEST
+src/gpu/spv_hmma_tile.om	gpu_spirv13_hmma64_shared_tile	PURE_OMEGA_TEST
 src/gpu/spv_fp8.om	gpu_spirv13_fp8_e4m3_gemm	PURE_OMEGA_TEST
 src/gpu/spv_nvfp4.om	gpu_spirv13_nvfp4_e2m1_gemm	PURE_OMEGA_TEST
 src/gpu/spv_gguf.om	gpu_spirv13_gguf_gemm	PURE_OMEGA_TEST

@@ -81,6 +81,7 @@ global agxccHasExit    uchar 1
 global agxccInsnOff    ulong 4096
 global agxccInsnLen    uchar 4096
 global agxccInsnCnt    ulong 1
+global agxccIrMeta     ulong 8
 
 global agxccTypeKind   uchar 2048
 global agxccTypeElem   uint 2048
@@ -225,6 +226,38 @@ fn agxcc_emit_mtlb_header buf edit uchar * cap ulong fn_count uint to ulong
   ret agx_mtlb_emit_header buf cap agxcc_padded_code_bytes fn_count
 end
 
+fn agxcc_get_ir_meta idx ulong to ulong
+  if ge idx SPVIR_META_LEN
+    ret 0
+  end
+  ret get agxccIrMeta idx
+end
+
+fn agxcc_map_spvir_err rc int to bool
+  if eq rc SPVIR_ERR_MAGIC
+    ret agxcc_set_err AGXCC_ERR_MAGIC
+  end
+  if eq rc SPVIR_ERR_VERSION
+    ret agxcc_set_err AGXCC_ERR_VERSION
+  end
+  if eq rc SPVIR_ERR_BOUND
+    ret agxcc_set_err AGXCC_ERR_BOUND
+  end
+  if eq rc SPVIR_ERR_SCHEMA
+    ret agxcc_set_err AGXCC_ERR_META
+  end
+  if or eq rc SPVIR_ERR_INSN_ZERO eq rc SPVIR_ERR_INSN_EOF
+    ret agxcc_set_err AGXCC_ERR_TRUNC
+  end
+  if or eq rc SPVIR_ERR_INCOMPAT_ADA_EXT eq rc SPVIR_ERR_INCOMPAT_PHYS_BUF
+    ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+  end
+  if eq rc SPVIR_ERR_TRUNC
+    ret agxcc_set_err AGXCC_ERR_SIZE
+  end
+  ret agxcc_set_err AGXCC_ERR_META
+end
+
 fn agxcc_reset to void
   agxe_reset
   put agxccErr 0 AGXCC_ERR_NONE
@@ -240,6 +273,9 @@ fn agxcc_reset to void
   put agxccHasEntry 0 0
   put agxccHasExit 0 0
   put agxccInsnCnt 0 0
+  for z ulong SPVIR_META_LEN bound 8
+    put agxccIrMeta z 0
+  end
   for i ulong AGXCC_MAX_IDS bound 2048
     put agxccTypeKind i 0
     put agxccTypeElem i 0
@@ -917,33 +953,45 @@ fn agxcc_exec_inst pos ulong wc uint op uint to bool
   ret agxcc_exec_alu op pos wc
 end
 
-fn agxcc_compile_loaded nw ulong to bool
-  if lt nw 5
+fn agxcc_compile_words words view uint * nw ulong to bool
+  if or lt nw 5 or gt nw AGXCC_MAX_WORDS lt len words nw
     ret agxcc_set_err AGXCC_ERR_SIZE
   end
-  if ne get agxccW 0 AGXCC_SPV_MAGIC
-    ret agxcc_set_err AGXCC_ERR_MAGIC
+  meta = new ulong 8 0
+  insn = new uint 2 0
+  irc = spvir_parse_module words nw meta
+  if ne irc SPVIR_OK
+    ret agxcc_map_spvir_err irc
   end
-  ver = get agxccW 1
-  maj = and shr ver 16 255
-  min = and shr ver 8 255
-  if or eq ver 0 or ne maj 1 gt min 6
-    ret agxcc_set_err AGXCC_ERR_VERSION
+  for z ulong SPVIR_META_LEN bound 8
+    put agxccIrMeta z get meta z
   end
-  bnd = get agxccW 3
-  if or eq bnd 0 gt ulong bnd AGXCC_MAX_IDS
+  if or spvir_has_flag meta SPVIR_FLAG_ADA_EXT spvir_has_flag meta SPVIR_FLAG_PHYS_STORAGE
+    ret agxcc_set_err AGXCC_ERR_UNSUPPORTED
+  end
+  if gt get meta SPVIR_META_FN_COUNT 0
+    crc = spvir_check_backend_compat meta SPVIR_BE_AGX
+    if ne crc SPVIR_OK
+      ret agxcc_map_spvir_err crc
+    end
+  end
+  bnd_u = get meta SPVIR_META_BOUND
+  if or eq bnd_u 0 gt bnd_u AGXCC_MAX_IDS
     ret agxcc_set_err AGXCC_ERR_BOUND
   end
-  put agxccBound 0 bnd
+  for i ulong nw bound 16384
+    put agxccW i get words i
+  end
+  put agxccBound 0 uint bnd_u
   put agxccNW 0 nw
   pos = ulong 5
   while lt pos nw bound 16384
-    hdr = get agxccW pos
-    wc = shr hdr 16
-    op = and hdr 65535
-    if or eq wc 0 gt add pos ulong wc nw
-      ret agxcc_set_err AGXCC_ERR_TRUNC
+    drc = spvir_decode_insn words nw pos insn
+    if ne drc SPVIR_OK
+      ret agxcc_map_spvir_err drc
     end
+    wc = get insn 0
+    op = get insn 1
     if not agxcc_exec_inst pos wc op
       ret false
     end
@@ -970,31 +1018,16 @@ end
 
 fn agxcc_compile_bytes spv view uchar * nbytes ulong to bool
   agxcc_reset
-  if or eq nbytes 0 or lt nbytes 20 ne and nbytes 3 0
-    ret agxcc_set_err AGXCC_ERR_SIZE
+  wbuf = new uint 16384 0
+  nw_out = new ulong 1 0
+  urc = spvir_unpack_bytes spv nbytes wbuf AGXCC_MAX_WORDS nw_out
+  if ne urc SPVIR_OK
+    ret agxcc_map_spvir_err urc
   end
-  nw = div nbytes 4
-  if gt nw AGXCC_MAX_WORDS
-    ret agxcc_set_err AGXCC_ERR_SIZE
-  end
-  for i ulong nw bound 16384
-    bo = mul i 4
-    w0 = uint get spv bo
-    w1 = shl uint get spv add bo 1 8
-    w2 = shl uint get spv add bo 2 16
-    w3 = shl uint get spv add bo 3 24
-    put agxccW i or or w0 w1 or w2 w3
-  end
-  ret agxcc_compile_loaded nw
+  ret agxcc_compile_words wbuf get nw_out 0
 end
 
 fn agxcc_compile_u32 words view uint * nw ulong to bool
   agxcc_reset
-  if or lt nw 5 gt nw AGXCC_MAX_WORDS
-    ret agxcc_set_err AGXCC_ERR_SIZE
-  end
-  for i ulong nw bound 16384
-    put agxccW i get words i
-  end
-  ret agxcc_compile_loaded nw
+  ret agxcc_compile_words words nw
 end

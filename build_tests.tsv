@@ -139,6 +139,7 @@ spv_agx_test	hdr	om2
 spv_agx_test	src	src/gpu/agx_arch.om
 spv_agx_test	src	src/gpu/agx_enc.om
 spv_agx_test	src	src/gpu/spv_asm.om
+spv_agx_test	src	src/gpu/spv_ir.om
 spv_agx_test	src	src/gpu/spv_agx_cc.om
 spv_agx_test	src	tests/spv_agx_test.om
 
@@ -195,12 +196,14 @@ tts_synth_test	src	tests/tts_synth_test.om
 vk_std_fp8_test	hdr	om2
 vk_std_fp8_test	src	src/gpu/spv_asm.om
 vk_std_fp8_test	src	src/gpu/spv_vk_lower.om
+vk_std_fp8_test	src	src/gpu/spv_hmma_tile.om
 vk_std_fp8_test	src	src/gpu/spv_fp8.om
 vk_std_fp8_test	src	tests/gpu/vk_std_fp8_test.om
 
 vk_std_dit_test	hdr	om2
 vk_std_dit_test	src	src/gpu/spv_asm.om
 vk_std_dit_test	src	src/gpu/spv_vk_lower.om
+vk_std_dit_test	src	src/gpu/spv_hmma_tile.om
 vk_std_dit_test	src	src/gpu/spv_nvfp4.om
 vk_std_dit_test	src	src/gpu/spv_flash_attn.om
 vk_std_dit_test	src	src/gpu/spv_dit_ops.om
@@ -262,6 +265,7 @@ pack_tar_test	src	tests/pack_tar_test.om
 spv_ir_test	hdr	om2
 spv_ir_test	src	src/gpu/spv_asm.om
 spv_ir_test	src	src/gpu/spv_vk_lower.om
+spv_ir_test	src	src/gpu/spv_hmma_tile.om
 spv_ir_test	src	src/gpu/spv_fp8.om
 spv_ir_test	src	src/gpu/spv_flash_attn.om
 spv_ir_test	src	src/gpu/spv_dit_ops.om
@@ -278,6 +282,7 @@ fp8_loader_test	src	src/gpu/spv_sm89_cc.om
 fp8_loader_test	src	src/gpu/qmd_v3.om
 fp8_loader_test	src	src/gpu/spv_asm.om
 fp8_loader_test	src	src/gpu/fp8_nvfp4.om
+fp8_loader_test	src	src/gpu/spv_hmma_tile.om
 fp8_loader_test	src	src/gpu/spv_fp8.om
 fp8_loader_test	src	src/gpu/fp8_loader.om
 fp8_loader_test	src	tests/fp8_loader_test.om
@@ -361,6 +366,7 @@ vk_fp8_test	src	src/gpu/spv_sm89_cc.om
 vk_fp8_test	src	src/gpu/qmd_v3.om
 vk_fp8_test	src	src/gpu/spv_asm.om
 vk_fp8_test	src	src/gpu/fp8_nvfp4.om
+vk_fp8_test	src	src/gpu/spv_hmma_tile.om
 vk_fp8_test	src	src/gpu/spv_fp8.om
 vk_fp8_test	src	tests/gpu/vk_fp8_test.om
 
@@ -389,6 +395,7 @@ vk_nvfp4_test	src	src/gpu/spv_sm89_cc.om
 vk_nvfp4_test	src	src/gpu/qmd_v3.om
 vk_nvfp4_test	src	src/gpu/spv_asm.om
 vk_nvfp4_test	src	src/gpu/fp8_nvfp4.om
+vk_nvfp4_test	src	src/gpu/spv_hmma_tile.om
 vk_nvfp4_test	src	src/gpu/spv_nvfp4.om
 vk_nvfp4_test	src	tests/gpu/vk_nvfp4_test.om
 
@@ -419,6 +426,7 @@ vk_dit_runtime_test	src	src/gpu/spv_asm.om
 vk_dit_runtime_test	src	src/gpu/fp8_nvfp4.om
 vk_dit_runtime_test	src	src/gpu/dit_ops.om
 vk_dit_runtime_test	src	src/gpu/stream_dma.om
+vk_dit_runtime_test	src	src/gpu/spv_hmma_tile.om
 vk_dit_runtime_test	src	src/gpu/spv_fp8.om
 vk_dit_runtime_test	src	src/gpu/spv_nvfp4.om
 vk_dit_runtime_test	src	src/gpu/spv_flash_attn.om
@@ -447,6 +455,7 @@ gpu_worker_wiring_test	src	src/gpu/spv_gguf.om
 gpu_worker_wiring_test	src	src/gpu/spv_dit.om
 gpu_worker_wiring_test	src	src/gpu/spv_flash_attn.om
 gpu_worker_wiring_test	src	src/gpu/fp8_nvfp4.om
+gpu_worker_wiring_test	src	src/gpu/spv_hmma_tile.om
 gpu_worker_wiring_test	src	src/gpu/spv_fp8.om
 gpu_worker_wiring_test	src	src/gpu/spv_nvfp4.om
 gpu_worker_wiring_test	src	src/gpu/spv_dit_ops.om
@@ -479,6 +488,7 @@ dit_ops_wiring_test	src	src/gpu/spv_gguf.om
 dit_ops_wiring_test	src	src/gpu/spv_dit.om
 dit_ops_wiring_test	src	src/gpu/spv_flash_attn.om
 dit_ops_wiring_test	src	src/gpu/fp8_nvfp4.om
+dit_ops_wiring_test	src	src/gpu/spv_hmma_tile.om
 dit_ops_wiring_test	src	src/gpu/spv_fp8.om
 dit_ops_wiring_test	src	src/gpu/spv_nvfp4.om
 dit_ops_wiring_test	src	src/gpu/spv_dit_ops.om
@@ -540,6 +550,7 @@ nvfp4_loader_test	src	src/gpu/spv_gguf.om
 nvfp4_loader_test	src	src/gpu/spv_dit.om
 nvfp4_loader_test	src	src/gpu/spv_flash_attn.om
 nvfp4_loader_test	src	src/gpu/fp8_nvfp4.om
+nvfp4_loader_test	src	src/gpu/spv_hmma_tile.om
 nvfp4_loader_test	src	src/gpu/spv_fp8.om
 nvfp4_loader_test	src	src/gpu/spv_nvfp4.om
 nvfp4_loader_test	src	src/gpu/spv_dit_ops.om
@@ -606,6 +617,7 @@ vk_flash_attn_hmma_test	src	src/gpu/spv_gguf.om
 vk_flash_attn_hmma_test	src	src/gpu/spv_dit.om
 vk_flash_attn_hmma_test	src	src/gpu/spv_flash_attn.om
 vk_flash_attn_hmma_test	src	src/gpu/fp8_nvfp4.om
+vk_flash_attn_hmma_test	src	src/gpu/spv_hmma_tile.om
 vk_flash_attn_hmma_test	src	src/gpu/spv_fp8.om
 vk_flash_attn_hmma_test	src	src/gpu/spv_nvfp4.om
 vk_flash_attn_hmma_test	src	src/gpu/spv_dit_ops.om
@@ -634,6 +646,7 @@ e2e_fp8_nvfp4_ckpt_test	src	src/gpu/spv_gguf.om
 e2e_fp8_nvfp4_ckpt_test	src	src/gpu/spv_dit.om
 e2e_fp8_nvfp4_ckpt_test	src	src/gpu/spv_flash_attn.om
 e2e_fp8_nvfp4_ckpt_test	src	src/gpu/fp8_nvfp4.om
+e2e_fp8_nvfp4_ckpt_test	src	src/gpu/spv_hmma_tile.om
 e2e_fp8_nvfp4_ckpt_test	src	src/gpu/spv_fp8.om
 e2e_fp8_nvfp4_ckpt_test	src	src/gpu/spv_nvfp4.om
 e2e_fp8_nvfp4_ckpt_test	src	src/gpu/spv_dit_ops.om
@@ -684,6 +697,7 @@ vk_fp8_hmma_test	src	src/gpu/spv_sm89_cc.om
 vk_fp8_hmma_test	src	src/gpu/qmd_v3.om
 vk_fp8_hmma_test	src	src/gpu/spv_asm.om
 vk_fp8_hmma_test	src	src/gpu/fp8_nvfp4.om
+vk_fp8_hmma_test	src	src/gpu/spv_hmma_tile.om
 vk_fp8_hmma_test	src	src/gpu/spv_fp8.om
 vk_fp8_hmma_test	src	tests/vk_fp8_hmma_test.om
 
@@ -698,5 +712,62 @@ vk_nvfp4_hmma_test	src	src/gpu/spv_sm89_cc.om
 vk_nvfp4_hmma_test	src	src/gpu/qmd_v3.om
 vk_nvfp4_hmma_test	src	src/gpu/spv_asm.om
 vk_nvfp4_hmma_test	src	src/gpu/fp8_nvfp4.om
+vk_nvfp4_hmma_test	src	src/gpu/spv_hmma_tile.om
 vk_nvfp4_hmma_test	src	src/gpu/spv_nvfp4.om
 vk_nvfp4_hmma_test	src	tests/vk_nvfp4_hmma_test.om
+
+spv_hmma_tile_test	req	/dev/nvidiactl
+spv_hmma_tile_test	src	src/gpu/vk_slot.om
+spv_hmma_tile_test	src	src/gpu/gpu_abi.om
+spv_hmma_tile_test	src	src/gpu/nvrm_ctx.om
+spv_hmma_tile_test	src	src/gpu/sm89_enc.om
+spv_hmma_tile_test	src	src/gpu/sm89_regalloc.om
+spv_hmma_tile_test	src	src/gpu/sm89_sched.om
+spv_hmma_tile_test	src	src/gpu/spv_sm89_cc.om
+spv_hmma_tile_test	src	src/gpu/qmd_v3.om
+spv_hmma_tile_test	src	src/gpu/spv_asm.om
+spv_hmma_tile_test	src	src/gpu/spv_hmma_tile.om
+spv_hmma_tile_test	src	tests/spv_hmma_tile_test.om
+
+live_hmma_quant_wiring_test	req	/dev/nvidiactl
+live_hmma_quant_wiring_test	src	src/gpu/vk_slot.om
+live_hmma_quant_wiring_test	src	src/gpu/gpu_abi.om
+live_hmma_quant_wiring_test	src	src/gpu/nvrm_ctx.om
+live_hmma_quant_wiring_test	src	src/gpu/sm89_enc.om
+live_hmma_quant_wiring_test	src	src/gpu/sm89_regalloc.om
+live_hmma_quant_wiring_test	src	src/gpu/sm89_sched.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_sm89_cc.om
+live_hmma_quant_wiring_test	src	src/gpu/qmd_v3.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_asm.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_diff_a.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_diff_b.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_gguf.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_dit.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_flash_attn.om
+live_hmma_quant_wiring_test	src	src/gpu/fp8_nvfp4.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_hmma_tile.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_fp8.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_nvfp4.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_dit_ops.om
+live_hmma_quant_wiring_test	src	src/gpu/fp8_loader.om
+live_hmma_quant_wiring_test	src	src/gpu/nvfp4_loader.om
+live_hmma_quant_wiring_test	src	src/gpu/gguf.om
+live_hmma_quant_wiring_test	src	src/gpu/st_read.om
+live_hmma_quant_wiring_test	src	src/gpu/vk_ops.om
+live_hmma_quant_wiring_test	src	src/gpu/dit_ops.om
+live_hmma_quant_wiring_test	src	src/gpu/stream_dma.om
+live_hmma_quant_wiring_test	src	src/gpu/dit_runtime.om
+live_hmma_quant_wiring_test	src	src/gpu/flux3_vk.om
+live_hmma_quant_wiring_test	src	src/gpu/dit_math.om
+live_hmma_quant_wiring_test	src	src/gpu/spv_ltx25.om
+live_hmma_quant_wiring_test	src	src/gpu/ltx25_dit.om
+live_hmma_quant_wiring_test	src	src/gpu/ltx25_vk.om
+live_hmma_quant_wiring_test	src	tests/live_hmma_quant_wiring_test.om
+
+spv_ir_backend_test	hdr	om2
+spv_ir_backend_test	src	src/gpu/agx_arch.om
+spv_ir_backend_test	src	src/gpu/agx_enc.om
+spv_ir_backend_test	src	src/gpu/spv_asm.om
+spv_ir_backend_test	src	src/gpu/spv_ir.om
+spv_ir_backend_test	src	src/gpu/spv_agx_cc.om
+spv_ir_backend_test	src	tests/spv_ir_backend_test.om

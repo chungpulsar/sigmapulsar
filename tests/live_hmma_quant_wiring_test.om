@@ -1,0 +1,767 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Live RTX 4090 HMMA FP8/NVFP4 & DiT Runtime Wiring Verification Test
+note (tests/live_hmma_quant_wiring_test.om).
+note Verifies live RTX 4090 execution across flux3_vk.om, ltx25_vk.om, and dit_runtime.om:
+note   1. flux3_vk.om FP8 HMMA vs scalar parity + measured speedup (512x512x512)
+note   2. flux3_vk.om NVFP4 HMMA vs scalar parity + measured speedup (512x512x512)
+note   3. ltx25_vk.om FP8 HMMA vs scalar parity + measured speedup (512x512x512)
+note   4. ltx25_vk.om NVFP4 HMMA vs scalar parity + measured speedup (512x512x512)
+note   5. dit_runtime.om unified helpers (dit_rt_can_hmma_quant, pipe_sel Vulkan 1.1 fallback,
+note      dit_rt_linear_fp8_auto, dit_rt_linear_nvfp4_auto) live parity
+note   6. Seamless scalar fallback on K=16 (non-multiple-of-32) with HMMA enabled
+note   7. 6 fail-closed negative-control mutants (M1: K=0, M2: M=0, M3: N=0,
+note      M4: unaligned offset, M5: invalid K alignment, M6: bad qtype/arena/NaN scale).
+
+const LQW_DIM        ulong 512
+const LQW_ELEMS      ulong 262144
+const LQW_NV4_WBYTES ulong 131072
+const LQW_NV4_SBYTES ulong 16384
+
+note WORK arena byte offsets (all 4 KiB-aligned, non-overlapping inside 512 MiB WORK)
+const LQW_OFF_A      ulong 0
+const LQW_OFF_CSCAL  ulong 2097152
+const LQW_OFF_CHMMA  ulong 4194304
+const LQW_OFF_A16    ulong 6291456
+const LQW_OFF_C16A   ulong 6356992
+const LQW_OFF_C16B   ulong 6422528
+
+note WT arena byte offsets (all 4 KiB-aligned, non-overlapping inside 64 MiB WT)
+const LQW_WT_FP8_B   ulong 0
+const LQW_WT_FP8_S   ulong 524288
+const LQW_WT_NV4_B   ulong 1048576
+const LQW_WT_NV4_BS  ulong 1572864
+const LQW_WT_NV4_S   ulong 2097152
+
+text lqwHdr       "=== LIVE RTX 4090 HMMA FP8/NVFP4 & DiT RUNTIME WIRING TEST ===\n"
+text lqwF3Fp8     "  flux3_vk FP8   512x512x512: scalar_us="
+text lqwF3Nv4     "  flux3_vk NVFP4 512x512x512: scalar_us="
+text lqwLtxFp8    "  ltx25_vk FP8   512x512x512: scalar_us="
+text lqwLtxNv4    "  ltx25_vk NVFP4 512x512x512: scalar_us="
+text lqwDitRt     "  dit_runtime auto-HMMA 512x512x512: fp8_err="
+text lqwMidNv4Err " nvfp4_err="
+text lqwMidHm     " hmma_us="
+text lqwMidSp     " speedup="
+text lqwMidErr    "x max_err="
+text lqwK16Ok     "  K=16 scalar fallback: PASS (flux3_vk + ltx25_vk + dit_runtime, max_err="
+text lqwK16End    ")\n"
+text lqwMutOk     "  mutants: 6/6 FAIL_CLOSED (K=0, M=0, N=0, unaligned_off, bad_K_align, bad_qtype_arena_scale)\n"
+text lqwPass      "LIVE_HMMA_QUANT_WIRING_TEST PASS ZERO_XID\n"
+text lqwFail      "LIVE_HMMA_QUANT_WIRING_TEST FAIL step="
+text lqwNl        "\n"
+text lqwBadName   "bad.weight"
+text lqwHdrNan8   "{'bad.weight':{'dtype':'F8_E4M3','shape':[4,16],'data_offsets':[0,64]},'bad.weight_scale':{'dtype':'F32','shape':[1],'data_offsets':[64,68]}}"
+
+global lqwNumBuf uchar 32
+global lqwChkA   f32 8192
+global lqwChkB   f32 8192
+
+fn lqw_p s view uchar * to void
+  ign = write 1 s 0 len s
+end
+
+fn lqw_u v ulong to void
+  if eq v 0
+    put lqwNumBuf 0 48
+    ign0 = write 1 lqwNumBuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 32
+    put lqwNumBuf n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  for i ulong n bound 32
+    ign1 = write 1 lqwNumBuf sub sub n 1 i 1
+  end
+end
+
+fn lqw_fixed2 val f64 to void
+  v = val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  scaled = ulong add mul v f64 100.0 f64 0.5
+  whole = div scaled 100
+  frac = rem scaled 100
+  lqw_u whole
+  put lqwNumBuf 0 46
+  put lqwNumBuf 1 uchar add 48 div frac 10
+  put lqwNumBuf 2 uchar add 48 rem frac 10
+  ign = write 1 lqwNumBuf 0 3
+end
+
+fn lqw_fixed6 val f32 to void
+  v = f64 val
+  if lt v f64 0.0
+    v = f64 0.0
+  end
+  whole = ulong v
+  lqw_u whole
+  put lqwNumBuf 0 46
+  ign0 = write 1 lqwNumBuf 0 1
+  frac = sub v f64 whole
+  scaled = ulong add mul frac f64 1000000.0 f64 0.5
+  if ge scaled 1000000
+    scaled = ulong 999999
+  end
+  divv = ulong 100000
+  remv = scaled
+  for i ulong 6 bound 6
+    dig = div remv divv
+    remv = rem remv divv
+    put lqwNumBuf i uchar add 48 dig
+    if gt divv 1
+      divv = div divv 10
+    end
+  end
+  ign1 = write 1 lqwNumBuf 0 6
+end
+
+fn lqw_die code ulong to void
+  lqw_p lqwFail
+  lqw_u code
+  lqw_p lqwNl
+  exit 1
+end
+
+fn lqw_is_bad x f32 to bool
+  bits = bitcast uint x
+  ret eq and bits 0x7f800000 0x7f800000
+end
+
+fn lqw_abs x f32 to f32
+  if lt x 0.0f32
+    ret neg x
+  end
+  ret x
+end
+
+note Populate deterministic 512x512x512 A (exact BF16 dyadics), FP8 weights+scales, and NVFP4 weights+bscales+scales
+fn lqw_upload_all stg ulong to bool
+  note 1. A[512, 512] f32 -> WORK[LQW_OFF_A]
+  pos = ulong 0
+  while lt pos LQW_ELEMS bound 64
+    ch = sub LQW_ELEMS pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    for i ulong ch bound 8192
+      idx = add pos i
+      va = sub long rem add mul idx 13 7 17 8
+      if eq va 0
+        va = long 1
+      end
+      fv = mul f32 va 0.0625f32
+      vk_w32 add 16384 mul i 4 bitcast uint fv
+    end
+    if not vk_upload VK_BUF_WORK add LQW_OFF_A mul pos 4 stg mul ch 4
+      ret false
+    end
+    pos = add pos ch
+  end
+
+  note 2. FP8 E4M3FN B[512, 512] bytes -> WT[LQW_WT_FP8_B]
+  pos = ulong 0
+  while lt pos LQW_ELEMS bound 32
+    ch = sub LQW_ELEMS pos
+    if gt ch 32768
+      ch = ulong 32768
+    end
+    for i ulong ch bound 32768
+      idx = add pos i
+      mag = add 24 rem add mul idx 11 5 48
+      sgn = shl and idx 1 7
+      put vkIo add 16384 i uchar or sgn mag
+    end
+    if not vk_upload VK_BUF_WT add LQW_WT_FP8_B pos stg ch
+      ret false
+    end
+    pos = add pos ch
+  end
+
+  note 3. FP8 S[512] f32 -> WT[LQW_WT_FP8_S]
+  for c ulong LQW_DIM bound 512
+    sv = sub long rem add mul c 7 3 13 6
+    if eq sv 0
+      sv = long 2
+    end
+    vk_w32 add 16384 mul c 4 bitcast uint mul f32 sv 0.0625f32
+  end
+  if not vk_upload VK_BUF_WT LQW_WT_FP8_S stg mul LQW_DIM 4
+    ret false
+  end
+
+  note 4. NVFP4 E2M1 B[512, 256] bytes -> WT[LQW_WT_NV4_B]
+  pos = ulong 0
+  while lt pos LQW_NV4_WBYTES bound 16
+    ch = sub LQW_NV4_WBYTES pos
+    if gt ch 32768
+      ch = ulong 32768
+    end
+    for i ulong ch bound 32768
+      idx = add pos i
+      lo = and add mul idx 7 3 15
+      hi = and add mul idx 11 5 15
+      put vkIo add 16384 i uchar or lo shl hi 4
+    end
+    if not vk_upload VK_BUF_WT add LQW_WT_NV4_B pos stg ch
+      ret false
+    end
+    pos = add pos ch
+  end
+
+  note 5. NVFP4 E4M3 micro-block scales BS[512, 32] bytes -> WT[LQW_WT_NV4_BS]
+  for i ulong LQW_NV4_SBYTES bound 16384
+    sc = uchar add 0x28 mul rem i 4 8
+    put vkIo add 16384 i sc
+  end
+  if not vk_upload VK_BUF_WT LQW_WT_NV4_BS stg LQW_NV4_SBYTES
+    ret false
+  end
+
+  note 6. NVFP4 global per-row S[512] f32 -> WT[LQW_WT_NV4_S]
+  for c ulong LQW_DIM bound 512
+    vk_w32 add 16384 mul c 4 bitcast uint 0.01f32
+  end
+  ret vk_upload VK_BUF_WT LQW_WT_NV4_S stg mul LQW_DIM 4
+end
+
+note Compare two GPU WORK f32 buffers (n elements) in 8192-float chunks; return max_abs_err
+fn lqw_compare_work offA ulong offB ulong n ulong stg ulong to f32
+  max_e = 0.0f32
+  pos = ulong 0
+  while lt pos n bound 64
+    ch = sub n pos
+    if gt ch 8192
+      ch = ulong 8192
+    end
+    if not vk_download stg VK_BUF_WORK add offA mul pos 4 mul ch 4
+      ret 999.0f32
+    end
+    for i ulong ch bound 8192
+      put lqwChkA i bitcast f32 vk_r32 add 16384 mul i 4
+    end
+    if not vk_download stg VK_BUF_WORK add offB mul pos 4 mul ch 4
+      ret 999.0f32
+    end
+    for i ulong ch bound 8192
+      va = get lqwChkA i
+      vb = bitcast f32 vk_r32 add 16384 mul i 4
+      if or lqw_is_bad va lqw_is_bad vb
+        ret 999.0f32
+      end
+      d = lqw_abs sub va vb
+      if gt d max_e
+        max_e = d
+      end
+    end
+    pos = add pos ch
+  end
+  ret max_e
+end
+
+fn lqw_print_bench hdr view uchar * scal_us ulong hmma_us ulong err f32 to void
+  lqw_p hdr
+  lqw_u scal_us
+  lqw_p lqwMidHm
+  lqw_u hmma_us
+  lqw_p lqwMidSp
+  lqw_fixed2 div f64 scal_us f64 hmma_us
+  lqw_p lqwMidErr
+  lqw_fixed6 err
+  lqw_p lqwNl
+end
+
+fn lqw_write_u64_le dst edit uchar * off ulong v ulong to void
+  for i ulong 8 bound 8
+    put dst add off i uchar and shr v mul i 8 255
+  end
+end
+
+fn lqw_write_f32_le dst edit uchar * off ulong v f32 to void
+  u = bitcast uint v
+  put dst off uchar and u 255
+  put dst add off 1 uchar and shr u 8 255
+  put dst add off 2 uchar and shr u 16 255
+  put dst add off 3 uchar and shr u 24 255
+end
+
+fn lqw_run_mutants to void
+  w_offs = new ulong 3 0
+  put w_offs 0 LQW_WT_NV4_B
+  put w_offs 1 LQW_WT_NV4_BS
+  put w_offs 2 LQW_WT_NV4_S
+  cfg_bad = new ulong 8 0
+  put cfg_bad 0 64
+  put cfg_bad 1 64
+  put cfg_bad 2 64
+  put cfg_bad 3 0
+  put cfg_bad 4 0
+  put cfg_bad 5 0
+  put cfg_bad 6 0
+  put cfg_bad 7 0
+
+  note M1: K=0 MUST fail closed everywhere
+  if f3_fp8_linear_direct 64 64 0 LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT
+    lqw_die 61
+  end
+  if f3_nvfp4_linear_direct 64 64 0 LQW_OFF_A LQW_OFF_CHMMA w_offs VK_BUF_WT
+    lqw_die 62
+  end
+  if ltx_fp8_linear_direct 64 64 0 LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT
+    lqw_die 63
+  end
+  if ltx_nvfp4_linear_direct 64 64 0 LQW_OFF_A LQW_OFF_CHMMA w_offs VK_BUF_WT
+    lqw_die 64
+  end
+  if dit_rt_can_hmma_quant 64 64 0
+    lqw_die 65
+  end
+  if ne dit_rt_linear_fp8_auto 64 64 0 0 0 0 0 DITRT_ERR_DIM
+    lqw_die 66
+  end
+
+  note M2: M=0 MUST fail closed everywhere
+  if f3_fp8_linear_direct 0 64 64 LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT
+    lqw_die 67
+  end
+  if ltx_nvfp4_linear_direct 0 64 64 LQW_OFF_A LQW_OFF_CHMMA w_offs VK_BUF_WT
+    lqw_die 68
+  end
+  if dit_rt_can_hmma_quant 0 64 64
+    lqw_die 69
+  end
+  put cfg_bad 0 0
+  if ne dit_rt_linear_nvfp4_auto cfg_bad DITRT_ERR_DIM
+    lqw_die 70
+  end
+  put cfg_bad 0 64
+
+  note M3: N=0 MUST fail closed everywhere
+  if f3_nvfp4_linear_direct 64 0 64 LQW_OFF_A LQW_OFF_CHMMA w_offs VK_BUF_WT
+    lqw_die 71
+  end
+  if ltx_fp8_linear_direct 64 0 64 LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT
+    lqw_die 72
+  end
+  if dit_rt_can_hmma_quant 64 0 64
+    lqw_die 73
+  end
+  if ne dit_rt_linear_fp8_auto 64 0 64 0 0 0 0 DITRT_ERR_DIM
+    lqw_die 74
+  end
+
+  note M4: Unaligned byte offset (offA=2 or offB=2) MUST fail closed
+  if f3_fp8_linear_direct 64 64 64 2 LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT
+    lqw_die 75
+  end
+  if ltx_fp8_linear_direct 64 64 64 LQW_OFF_A 2 LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT
+    lqw_die 76
+  end
+  if f3_nvfp4_linear_direct 64 64 64 2 LQW_OFF_CHMMA w_offs VK_BUF_WT
+    lqw_die 77
+  end
+  if ltx_nvfp4_linear_direct 64 64 64 LQW_OFF_A 2 w_offs VK_BUF_WT
+    lqw_die 78
+  end
+
+  note M5: Invalid K alignment (FP8 K=3, NVFP4 K=12) MUST fail closed
+  if f3_fp8_linear_direct 64 64 3 LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT
+    lqw_die 79
+  end
+  if ltx_nvfp4_linear_direct 64 64 12 LQW_OFF_A LQW_OFF_CHMMA w_offs VK_BUF_WT
+    lqw_die 80
+  end
+  put cfg_bad 2 12
+  if ne dit_rt_linear_nvfp4_auto cfg_bad DITRT_ERR_DIM
+    lqw_die 81
+  end
+  put cfg_bad 2 64
+
+  note M6: Bad qtype (99), invalid arena (99), and NaN scale in Safetensors MUST fail closed
+  if ne ditrt_linear_dispatch 99 cfg_bad DITRT_ERR_QTYPE
+    lqw_die 82
+  end
+  if f3_fp8_linear_direct 64 64 64 LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA 99
+    lqw_die 83
+  end
+  if ltx_nvfp4_linear_direct 64 64 64 LQW_OFF_A LQW_OFF_CHMMA w_offs 99
+    lqw_die 84
+  end
+  mut_st = new uchar 512 0
+  hlen = len lqwHdrNan8
+  lqw_write_u64_le mut_st 0 hlen
+  for i ulong hlen bound 256
+    ch = get lqwHdrNan8 i
+    if eq ch 39
+      ch = uchar 34
+    end
+    put mut_st add 8 i ch
+  end
+  lqw_write_f32_le mut_st add add 8 hlen 64 bitcast f32 uint 0x7fc00000
+  if ltx_register_fp8_tensor 100 mut_st add add 8 hlen 68 lqwBadName VK_BUF_WT
+    lqw_die 85
+  end
+end
+
+fn main to int
+  lqw_p lqwHdr
+
+  note 1. Init live RTX 4090 direct SM_89 GPU context & compile all worker + DiT runtime pipelines
+  if not vk_init 536870912 67108864 16777216 4194304
+    lqw_die 1
+  end
+  if not f3_build_pipes
+    lqw_die 2
+  end
+  if not ltx_ensure_ext_pipes
+    lqw_die 3
+  end
+  if ne ditrt_compile_all DITRT_OK
+    lqw_die 4
+  end
+  note Verify HMMA quant pipelines compiled live on SM_89
+  for s ulong 4 bound 4
+    if eq get f3QuantHmmaPipes s 0
+      lqw_die 5
+    end
+    if eq get ltxQuantHmmaPipes s 0
+      lqw_die 6
+    end
+  end
+  if or eq ditrt_hmma_pipe_handle 0 0 eq ditrt_hmma_pipe_handle 1 0
+    lqw_die 7
+  end
+
+  stg = add get vkState 14 16384
+  if not lqw_upload_all stg
+    lqw_die 8
+  end
+
+  w_offs = new ulong 3 0
+  put w_offs 0 LQW_WT_NV4_B
+  put w_offs 1 LQW_WT_NV4_BS
+  put w_offs 2 LQW_WT_NV4_S
+
+  note =======================================================================
+  note 2. Live flux3_vk.om FP8 HMMA vs Scalar (512x512x512)
+  note =======================================================================
+  f3_set_quant_hmma 0
+  for w ulong 2 bound 2
+    if or not f3_fp8_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CSCAL VK_BUF_WT not f3_flush
+      lqw_die 10
+    end
+  end
+  t0 = monons
+  for it ulong 5 bound 5
+    if not f3_fp8_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CSCAL VK_BUF_WT
+      lqw_die 11
+    end
+  end
+  if not f3_flush
+    lqw_die 11
+  end
+  t1 = monons
+  f3_fp8_sc_us = div sub ulong t1 ulong t0 5000
+  if eq f3_fp8_sc_us 0
+    f3_fp8_sc_us = ulong 1
+  end
+
+  f3_set_quant_hmma 1
+  for w ulong 3 bound 3
+    if or not f3_fp8_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT not f3_flush
+      lqw_die 12
+    end
+  end
+  t2 = monons
+  for it ulong 20 bound 20
+    if not f3_fp8_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT
+      lqw_die 13
+    end
+  end
+  if not f3_flush
+    lqw_die 13
+  end
+  t3 = monons
+  f3_fp8_hm_us = div sub ulong t3 ulong t2 20000
+  if eq f3_fp8_hm_us 0
+    f3_fp8_hm_us = ulong 1
+  end
+
+  err_f3_fp8 = lqw_compare_work LQW_OFF_CSCAL LQW_OFF_CHMMA LQW_ELEMS stg
+  lqw_print_bench lqwF3Fp8 f3_fp8_sc_us f3_fp8_hm_us err_f3_fp8
+  if or ge err_f3_fp8 0.01f32 ge f3_fp8_hm_us f3_fp8_sc_us
+    lqw_die 14
+  end
+
+  note =======================================================================
+  note 3. Live flux3_vk.om NVFP4 HMMA vs Scalar (512x512x512)
+  note =======================================================================
+  f3_set_quant_hmma 0
+  for w ulong 2 bound 2
+    if or not f3_nvfp4_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_OFF_CSCAL w_offs VK_BUF_WT not f3_flush
+      lqw_die 20
+    end
+  end
+  t0 = monons
+  for it ulong 5 bound 5
+    if not f3_nvfp4_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_OFF_CSCAL w_offs VK_BUF_WT
+      lqw_die 21
+    end
+  end
+  if not f3_flush
+    lqw_die 21
+  end
+  t1 = monons
+  f3_nv4_sc_us = div sub ulong t1 ulong t0 5000
+  if eq f3_nv4_sc_us 0
+    f3_nv4_sc_us = ulong 1
+  end
+
+  f3_set_quant_hmma 1
+  for w ulong 3 bound 3
+    if or not f3_nvfp4_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_OFF_CHMMA w_offs VK_BUF_WT not f3_flush
+      lqw_die 22
+    end
+  end
+  t2 = monons
+  for it ulong 20 bound 20
+    if not f3_nvfp4_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_OFF_CHMMA w_offs VK_BUF_WT
+      lqw_die 23
+    end
+  end
+  if not f3_flush
+    lqw_die 23
+  end
+  t3 = monons
+  f3_nv4_hm_us = div sub ulong t3 ulong t2 20000
+  if eq f3_nv4_hm_us 0
+    f3_nv4_hm_us = ulong 1
+  end
+
+  err_f3_nv4 = lqw_compare_work LQW_OFF_CSCAL LQW_OFF_CHMMA LQW_ELEMS stg
+  lqw_print_bench lqwF3Nv4 f3_nv4_sc_us f3_nv4_hm_us err_f3_nv4
+  if or ge err_f3_nv4 0.01f32 ge f3_nv4_hm_us f3_nv4_sc_us
+    lqw_die 24
+  end
+
+  note =======================================================================
+  note 4. Live ltx25_vk.om FP8 HMMA vs Scalar (512x512x512)
+  note =======================================================================
+  ltx_set_quant_hmma 0
+  for w ulong 2 bound 2
+    if or not ltx_fp8_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CSCAL VK_BUF_WT not vko_flush
+      lqw_die 30
+    end
+  end
+  t0 = monons
+  for it ulong 5 bound 5
+    if not ltx_fp8_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CSCAL VK_BUF_WT
+      lqw_die 31
+    end
+  end
+  if not vko_flush
+    lqw_die 31
+  end
+  t1 = monons
+  ltx_fp8_sc_us = div sub ulong t1 ulong t0 5000
+  if eq ltx_fp8_sc_us 0
+    ltx_fp8_sc_us = ulong 1
+  end
+
+  ltx_set_quant_hmma 1
+  for w ulong 3 bound 3
+    if or not ltx_fp8_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT not vko_flush
+      lqw_die 32
+    end
+  end
+  t2 = monons
+  for it ulong 20 bound 20
+    if not ltx_fp8_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_CHMMA VK_BUF_WT
+      lqw_die 33
+    end
+  end
+  if not vko_flush
+    lqw_die 33
+  end
+  t3 = monons
+  ltx_fp8_hm_us = div sub ulong t3 ulong t2 20000
+  if eq ltx_fp8_hm_us 0
+    ltx_fp8_hm_us = ulong 1
+  end
+
+  err_ltx_fp8 = lqw_compare_work LQW_OFF_CSCAL LQW_OFF_CHMMA LQW_ELEMS stg
+  lqw_print_bench lqwLtxFp8 ltx_fp8_sc_us ltx_fp8_hm_us err_ltx_fp8
+  if or ge err_ltx_fp8 0.01f32 ge ltx_fp8_hm_us ltx_fp8_sc_us
+    lqw_die 34
+  end
+
+  note =======================================================================
+  note 5. Live ltx25_vk.om NVFP4 HMMA vs Scalar (512x512x512)
+  note =======================================================================
+  ltx_set_quant_hmma 0
+  for w ulong 2 bound 2
+    if or not ltx_nvfp4_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_OFF_CSCAL w_offs VK_BUF_WT not vko_flush
+      lqw_die 40
+    end
+  end
+  t0 = monons
+  for it ulong 5 bound 5
+    if not ltx_nvfp4_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_OFF_CSCAL w_offs VK_BUF_WT
+      lqw_die 41
+    end
+  end
+  if not vko_flush
+    lqw_die 41
+  end
+  t1 = monons
+  ltx_nv4_sc_us = div sub ulong t1 ulong t0 5000
+  if eq ltx_nv4_sc_us 0
+    ltx_nv4_sc_us = ulong 1
+  end
+
+  ltx_set_quant_hmma 1
+  for w ulong 3 bound 3
+    if or not ltx_nvfp4_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_OFF_CHMMA w_offs VK_BUF_WT not vko_flush
+      lqw_die 42
+    end
+  end
+  t2 = monons
+  for it ulong 20 bound 20
+    if not ltx_nvfp4_linear_direct LQW_DIM LQW_DIM LQW_DIM LQW_OFF_A LQW_OFF_CHMMA w_offs VK_BUF_WT
+      lqw_die 43
+    end
+  end
+  if not vko_flush
+    lqw_die 43
+  end
+  t3 = monons
+  ltx_nv4_hm_us = div sub ulong t3 ulong t2 20000
+  if eq ltx_nv4_hm_us 0
+    ltx_nv4_hm_us = ulong 1
+  end
+
+  err_ltx_nv4 = lqw_compare_work LQW_OFF_CSCAL LQW_OFF_CHMMA LQW_ELEMS stg
+  lqw_print_bench lqwLtxNv4 ltx_nv4_sc_us ltx_nv4_hm_us err_ltx_nv4
+  if or ge err_ltx_nv4 0.01f32 ge ltx_nv4_hm_us ltx_nv4_sc_us
+    lqw_die 44
+  end
+
+  note =======================================================================
+  note 6. Unified dit_runtime.om helpers + Vulkan 1.1 pipe_sel fallback + live auto-HMMA
+  note =======================================================================
+  if not dit_rt_can_hmma_quant 512 512 512
+    lqw_die 45
+  end
+  if or dit_rt_can_hmma_quant 64 64 16 dit_rt_can_hmma_quant 64 64 48
+    lqw_die 46
+  end
+  dit_rt_set_quant_hmma 1
+  if ne dit_rt_fp8_pipe_sel 512 512 512 100 200 200
+    lqw_die 47
+  end
+  note Vulkan 1.1 fallback check: p_hmma == 0 MUST select p_scal!
+  if ne dit_rt_fp8_pipe_sel 512 512 512 100 0 100
+    lqw_die 48
+  end
+  if ne dit_rt_nvfp4_pipe_sel 512 512 512 100 0 100
+    lqw_die 49
+  end
+  if ne dit_rt_fp8_pipe_sel 64 64 16 100 200 100
+    lqw_die 50
+  end
+  dit_rt_set_quant_hmma 0
+  if ne dit_rt_nvfp4_pipe_sel 512 512 512 100 200 100
+    lqw_die 51
+  end
+
+  note Live dit_rt_linear_fp8_auto & dit_rt_linear_nvfp4_auto HMMA vs scalar parity
+  dit_rt_set_quant_hmma 0
+  if ne dit_rt_linear_fp8_auto LQW_DIM LQW_DIM LQW_DIM shr LQW_OFF_A 2 shr LQW_WT_FP8_B 2 shr LQW_WT_FP8_S 2 shr LQW_OFF_CSCAL 2 DITRT_OK
+    lqw_die 52
+  end
+  dit_rt_set_quant_hmma 1
+  if ne dit_rt_linear_fp8_auto LQW_DIM LQW_DIM LQW_DIM shr LQW_OFF_A 2 shr LQW_WT_FP8_B 2 shr LQW_WT_FP8_S 2 shr LQW_OFF_CHMMA 2 DITRT_OK
+    lqw_die 53
+  end
+  err_drt_fp8 = lqw_compare_work LQW_OFF_CSCAL LQW_OFF_CHMMA LQW_ELEMS stg
+
+  cfg_n4 = new ulong 8 0
+  put cfg_n4 0 LQW_DIM
+  put cfg_n4 1 LQW_DIM
+  put cfg_n4 2 LQW_DIM
+  put cfg_n4 3 shr LQW_OFF_A 2
+  put cfg_n4 4 shr LQW_WT_NV4_B 2
+  put cfg_n4 5 shr LQW_WT_NV4_BS 2
+  put cfg_n4 6 shr LQW_WT_NV4_S 2
+  put cfg_n4 7 shr LQW_OFF_CSCAL 2
+  dit_rt_set_quant_hmma 0
+  if ne dit_rt_linear_nvfp4_auto cfg_n4 DITRT_OK
+    lqw_die 54
+  end
+  put cfg_n4 7 shr LQW_OFF_CHMMA 2
+  dit_rt_set_quant_hmma 1
+  if ne dit_rt_linear_nvfp4_auto cfg_n4 DITRT_OK
+    lqw_die 55
+  end
+  err_drt_nv4 = lqw_compare_work LQW_OFF_CSCAL LQW_OFF_CHMMA LQW_ELEMS stg
+  lqw_p lqwDitRt
+  lqw_fixed6 err_drt_fp8
+  lqw_p lqwMidNv4Err
+  lqw_fixed6 err_drt_nv4
+  lqw_p lqwNl
+  if or ge err_drt_fp8 0.01f32 ge err_drt_nv4 0.01f32
+    lqw_die 56
+  end
+
+  note =======================================================================
+  note 7. Fallback to scalar on K=16 (non-multiple-of-32) with HMMA force-enabled
+  note =======================================================================
+  f3_set_quant_hmma 2
+  ltx_set_quant_hmma 2
+  dit_rt_set_quant_hmma 1
+  if or not f3_fp8_linear_direct 64 64 16 LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_C16A VK_BUF_WT not f3_flush
+    lqw_die 57
+  end
+  if or not ltx_fp8_linear_direct 64 64 16 LQW_OFF_A LQW_WT_FP8_B LQW_WT_FP8_S LQW_OFF_C16B VK_BUF_WT not vko_flush
+    lqw_die 58
+  end
+  err_k16 = lqw_compare_work LQW_OFF_C16A LQW_OFF_C16B 4096 stg
+  if or not f3_nvfp4_linear_direct 64 64 16 LQW_OFF_A LQW_OFF_C16A w_offs VK_BUF_WT not f3_flush
+    lqw_die 59
+  end
+  if or not ltx_nvfp4_linear_direct 64 64 16 LQW_OFF_A LQW_OFF_C16B w_offs VK_BUF_WT not vko_flush
+    lqw_die 60
+  end
+  err_k16_n4 = lqw_compare_work LQW_OFF_C16A LQW_OFF_C16B 4096 stg
+  if gt err_k16_n4 err_k16
+    err_k16 = err_k16_n4
+  end
+  put cfg_n4 0 64
+  put cfg_n4 1 64
+  put cfg_n4 2 16
+  put cfg_n4 7 shr LQW_OFF_C16A 2
+  if ne dit_rt_linear_nvfp4_auto cfg_n4 DITRT_OK
+    lqw_die 90
+  end
+  err_k16_drt = lqw_compare_work LQW_OFF_C16A LQW_OFF_C16B 4096 stg
+  if gt err_k16_drt err_k16
+    err_k16 = err_k16_drt
+  end
+  lqw_p lqwK16Ok
+  lqw_fixed6 err_k16
+  lqw_p lqwK16End
+  if ge err_k16 0.0001f32
+    lqw_die 91
+  end
+
+  note =======================================================================
+  note 8. Run 6/6 fail-closed negative-control mutants
+  note =======================================================================
+  lqw_run_mutants
+  lqw_p lqwMutOk
+  lqw_p lqwPass
+  ret 0
+end

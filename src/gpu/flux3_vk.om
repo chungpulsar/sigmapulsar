@@ -48,6 +48,9 @@ const F3_M_EIMG0 ulong 0xdd050000
 const F3_M_SIMG0 ulong 0xdd060000
 
 global f3Pipes ulong 30
+global f3QuantHmmaPipes ulong 4
+global f3QuantHmmaMode ulong 1
+global f3QuantEnvBuf uchar 64
 global f3UseFlashAttn ulong 1
 global f3UseSharedDitOps ulong 1
 global f3TensorOff ulong 1024
@@ -109,6 +112,7 @@ text f3ModSCond "single_stream_modulations.image_cond.lin.weight"
 text f3ModSTxt "single_stream_modulations.txt.lin.weight"
 text f3FinMod "final_layer.image.adaLN_modulation.1.weight"
 text f3FinLin "final_layer.image.linear.weight"
+text f3EnvQuantHmma "OMEGAPULSAR_QUANT_HMMA="
 
 fn f3_ensure_rec to bool
 if eq get f3BatchOpen 0 0
@@ -135,16 +139,23 @@ put f3BatchCount 0 0
 ret vk_cmd_submit_wait
 end
 
-fn f3_disp pid ulong pc_words ulong gx ulong gy ulong gz ulong to bool
+fn f3_disp_pipe pipe ulong pc_words ulong gx ulong gy ulong gz ulong to bool
+if eq pipe 0
+ret false
+end
 if not f3_ensure_rec
 ret false
 end
-vk_cmd_dispatch get f3Pipes pid 3072 mul pc_words 4 gx gy gz
+vk_cmd_dispatch pipe 3072 mul pc_words 4 gx gy gz
 put f3BatchCount 0 add get f3BatchCount 0 1
 if ge get f3BatchCount 0 2048
 ret f3_flush
 end
 ret true
+end
+
+fn f3_disp pid ulong pc_words ulong gx ulong gy ulong gz ulong to bool
+ret f3_disp_pipe get f3Pipes pid pc_words gx gy gz
 end
 
 note Emit SPIR-V 1.3 head transpose kernel: [T, H, 128] <-> [H, T, 128] in VK_BUF_WORK
@@ -218,6 +229,81 @@ ensures le result 1
 ret get f3UseSharedDitOps 0
 end
 
+fn f3_can_hmma_quant M ulong N ulong K ulong to bool
+if or eq M 0 eq N 0
+ret false
+end
+if or lt K 32 ne rem K 32 0
+ret false
+end
+if and lt N 128 lt K 256
+ret eq get f3QuantHmmaMode 0 3
+end
+ret true
+end
+
+fn f3_scan_quant_hmma_env to ulong
+kl = len f3EnvQuantHmma
+c = envcnt
+i = ulong 0
+while lt long i c bound 100000
+k = envread i f3QuantEnvBuf 0 63
+if gt k 0
+uk = ulong k
+if ge uk add kl 1
+m = true
+for j ulong kl bound 32
+if ne get f3QuantEnvBuf j get f3EnvQuantHmma j
+m = false
+break
+end
+end
+if m
+ch = get f3QuantEnvBuf kl
+if eq ch 48
+ret 1
+end
+if eq ch 50
+ret 3
+end
+ret 2
+end
+end
+end
+i = add i 1
+end
+ret 2
+end
+
+fn f3_quant_hmma_enabled to bool
+mode = get f3QuantHmmaMode 0
+if eq mode 0
+mode = f3_scan_quant_hmma_env
+put f3QuantHmmaMode 0 mode
+end
+ret ge mode 2
+end
+
+fn f3_set_quant_hmma en ulong to void
+if eq en 0
+put f3QuantHmmaMode 0 1
+else
+if eq en 2
+put f3QuantHmmaMode 0 3
+else
+put f3QuantHmmaMode 0 2
+end
+end
+end
+
+fn f3_get_quant_hmma to ulong
+ensures le result 1
+if f3_quant_hmma_enabled
+ret 1
+end
+ret 0
+end
+
 note Compile all 30 Vulkan pipelines for FLUX.3 Klein:
 note   0=Q8_0(WT0), 1=Q8_0(WT1), 2=BF16_GEMM, 3=CastBF16, 4=RMSNorm,
 note   5=AdaLN, 6=GateAdd, 7=RoPE128, 8=AttnHd128, 9=SwiGLU, 10=SiLU, 11=ResAdd,
@@ -262,6 +348,11 @@ if eq get f3Pipes i 0
 ret false
 end
 end
+note Optional SM_89 Tensor-Core HMMA quant pipelines (0 on Vulkan 1.1 -> seamless scalar fallback)
+put f3QuantHmmaPipes 0 vk_create_pipeline SPV_BASE emit_fp8_e4m3_hmma_buf 16
+put f3QuantHmmaPipes 1 vk_create_pipeline SPV_BASE emit_fp8_e4m3_hmma_buf 17
+put f3QuantHmmaPipes 2 vk_create_pipeline SPV_BASE emit_nvfp4_hmma_buf 16
+put f3QuantHmmaPipes 3 vk_create_pipeline SPV_BASE emit_nvfp4_hmma_buf 17
 ret true
 end
 
@@ -1060,15 +1151,14 @@ if or ne and offA 3 0 or ne and offB 3 0 or ne and offS 3 0 ne and offC 3 0
 ret false
 end
 pid = ulong 21
+hslot = ulong 0
 if eq ar VK_BUF_LORA
 pid = ulong 22
+hslot = ulong 1
 else
 if ne ar VK_BUF_WT
 ret false
 end
-end
-if eq get f3Pipes pid 0
-ret false
 end
 vk_w32 3072 uint M
 vk_w32 3076 uint N
@@ -1077,6 +1167,13 @@ vk_w32 3084 uint shr offA 2
 vk_w32 3088 uint shr offB 2
 vk_w32 3092 uint shr offS 2
 vk_w32 3096 uint shr offC 2
+hpipe = get f3QuantHmmaPipes hslot
+if and f3_quant_hmma_enabled and f3_can_hmma_quant M N K and eq and offA 15 0 ne hpipe 0
+ret f3_disp_pipe hpipe 7 div add N 63 64 div add M 63 64 1
+end
+if eq get f3Pipes pid 0
+ret false
+end
 ret f3_disp pid 7 div add N 15 16 div add M 15 16 1
 end
 
@@ -1200,15 +1297,14 @@ if or ne and offA 3 0 or ne and offC 3 0 or ne and offB 3 0 or ne and offBS 3 0 
 ret false
 end
 pid = ulong 27
+hslot = ulong 2
 if eq ar VK_BUF_LORA
 pid = ulong 28
+hslot = ulong 3
 else
 if ne ar VK_BUF_WT
 ret false
 end
-end
-if eq get f3Pipes pid 0
-ret false
 end
 vk_w32 3072 uint M
 vk_w32 3076 uint N
@@ -1218,6 +1314,13 @@ vk_w32 3088 uint shr offB 2
 vk_w32 3092 uint shr offBS 2
 vk_w32 3096 uint shr offS 2
 vk_w32 3100 uint shr offC 2
+hpipe = get f3QuantHmmaPipes hslot
+if and f3_quant_hmma_enabled and f3_can_hmma_quant M N K and eq and offA 15 0 ne hpipe 0
+ret f3_disp_pipe hpipe 8 div add N 63 64 div add M 63 64 1
+end
+if eq get f3Pipes pid 0
+ret false
+end
 ret f3_disp pid 8 div add N 15 16 div add M 15 16 1
 end
 

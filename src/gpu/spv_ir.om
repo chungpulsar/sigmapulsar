@@ -89,17 +89,8 @@ fn spvir_has_flag meta view ulong * flag ulong to bool
   ret false
 end
 
-note Decode and validate a SPIR-V 1.3+ word stream into out_meta[0..7]:
-note   [version, bound, insn_count, local_x, local_y, local_z, cap_flags, fn_count]
-fn spvir_parse_module words view uint * nwords ulong out_meta edit ulong * to int
-  ensures and ge result SPVIR_OK le result SPVIR_ERR_INSN_EOF
-  if lt len out_meta SPVIR_META_LEN
-    ret SPVIR_ERR_TRUNC
-  end
-  for z ulong SPVIR_META_LEN bound 8
-    put out_meta z 0
-  end
-
+fn spvir_validate_header words view uint * nwords ulong to int
+  ensures and ge result SPVIR_OK le result SPVIR_ERR_SCHEMA
   if or lt nwords 5 or gt nwords SPVIR_MAX_WORDS lt len words nwords
     ret SPVIR_ERR_TRUNC
   end
@@ -124,25 +115,93 @@ fn spvir_parse_module words view uint * nwords ulong out_meta edit ulong * to in
     ret SPVIR_ERR_SCHEMA
   end
 
+  ret SPVIR_OK
+end
+
+note Decode a single SPIR-V instruction header at words[pos] into out_insn[0]=wc, out_insn[1]=op.
+fn spvir_decode_insn words view uint * nwords ulong pos ulong out_insn edit uint * to int
+  ensures and ge result SPVIR_OK le result SPVIR_ERR_INSN_EOF
+  if or lt len out_insn 2 or gt nwords SPVIR_MAX_WORDS lt len words nwords
+    ret SPVIR_ERR_TRUNC
+  end
+  if ge pos nwords
+    ret SPVIR_ERR_INSN_EOF
+  end
+  hdr = get words pos
+  wc = shr hdr 16
+  op = and hdr 65535
+  if eq wc 0
+    ret SPVIR_ERR_INSN_ZERO
+  end
+  if gt add pos ulong wc nwords
+    ret SPVIR_ERR_INSN_EOF
+  end
+  put out_insn 0 wc
+  put out_insn 1 op
+  ret SPVIR_OK
+end
+
+note Unpack little-endian SPIR-V byte stream into u32 words, failing closed on bad/unaligned size.
+fn spvir_unpack_bytes spv view uchar * nbytes ulong out_words edit uint * max_words ulong out_nw edit ulong * to int
+  ensures and ge result SPVIR_OK le result SPVIR_ERR_TRUNC
+  if lt len out_nw 1
+    ret SPVIR_ERR_TRUNC
+  end
+  put out_nw 0 0
+  if or eq nbytes 0 or lt nbytes 20 or ne and nbytes 3 0 lt len spv nbytes
+    ret SPVIR_ERR_TRUNC
+  end
+  nw = div nbytes 4
+  if or gt nw max_words or gt nw SPVIR_MAX_WORDS lt len out_words nw
+    ret SPVIR_ERR_TRUNC
+  end
+  for i ulong nw bound 65536
+    bo = mul i 4
+    w0 = uint get spv bo
+    w1 = shl uint get spv add bo 1 8
+    w2 = shl uint get spv add bo 2 16
+    w3 = shl uint get spv add bo 3 24
+    put out_words i or or w0 w1 or w2 w3
+  end
+  put out_nw 0 nw
+  ret SPVIR_OK
+end
+
+note Decode and validate a SPIR-V 1.3+ word stream into out_meta[0..7]:
+note   [version, bound, insn_count, local_x, local_y, local_z, cap_flags, fn_count]
+fn spvir_parse_module words view uint * nwords ulong out_meta edit ulong * to int
+  ensures and ge result SPVIR_OK le result SPVIR_ERR_INSN_EOF
+  if lt len out_meta SPVIR_META_LEN
+    ret SPVIR_ERR_TRUNC
+  end
+  for z ulong SPVIR_META_LEN bound 8
+    put out_meta z 0
+  end
+
+  hrc = spvir_validate_header words nwords
+  if ne hrc SPVIR_OK
+    ret hrc
+  end
+
+  version = get words 1
+  bound_id = get words 3
+
   insn_count = ulong 0
   local_x = ulong 1
   local_y = ulong 1
   local_z = ulong 1
   cap_flags = ulong 0
   fn_count = ulong 0
+  insn = new uint 2 0
 
   pos = ulong 5
   while lt pos nwords bound 65536
-    hdr = get words pos
-    wc = ulong shr hdr 16
-    op = and hdr 65535
-
-    if eq wc 0
-      ret SPVIR_ERR_INSN_ZERO
+    irc = spvir_decode_insn words nwords pos insn
+    if ne irc SPVIR_OK
+      ret irc
     end
-    if gt add pos wc nwords
-      ret SPVIR_ERR_INSN_EOF
-    end
+    wc = ulong get insn 0
+    op = get insn 1
 
     insn_count = add insn_count 1
 

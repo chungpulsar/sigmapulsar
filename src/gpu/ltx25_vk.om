@@ -9,11 +9,16 @@ const LTX_CKPT_FMT_BF16_F16 uint 3
 global ltxUseFlashAttn    ulong 1
 global ltxUseSharedDitOps ulong 1
 global ltxExtPipes        ulong 11
+global ltxQuantHmmaPipes  ulong 4
+global ltxQuantHmmaMode   ulong 1
+global ltxQuantEnvBuf     uchar 64
 global ltxDitScaleOff     ulong 8192
 global ltxDitBScaleOff    ulong 8192
 global ltxDitArena        ulong 8192
 global ltxNv4Offs         ulong 3
 global ltxCkptNameBuf     uchar 256
+
+text ltxEnvQuantHmma "OMEGAPULSAR_QUANT_HMMA="
 
 fn ltx_set_flash_attn en ulong to void
 if ne en 0
@@ -39,6 +44,81 @@ end
 fn ltx_get_shared_dit_ops to ulong
 ensures le result 1
 ret get ltxUseSharedDitOps 0
+end
+
+fn ltx_can_hmma_quant M ulong N ulong K ulong to bool
+if or eq M 0 eq N 0
+ret false
+end
+if or lt K 32 ne rem K 32 0
+ret false
+end
+if and lt N 128 lt K 256
+ret eq get ltxQuantHmmaMode 0 3
+end
+ret true
+end
+
+fn ltx_scan_quant_hmma_env to ulong
+kl = len ltxEnvQuantHmma
+c = envcnt
+i = ulong 0
+while lt long i c bound 100000
+k = envread i ltxQuantEnvBuf 0 63
+if gt k 0
+uk = ulong k
+if ge uk add kl 1
+m = true
+for j ulong kl bound 32
+if ne get ltxQuantEnvBuf j get ltxEnvQuantHmma j
+m = false
+break
+end
+end
+if m
+ch = get ltxQuantEnvBuf kl
+if eq ch 48
+ret 1
+end
+if eq ch 50
+ret 3
+end
+ret 2
+end
+end
+end
+i = add i 1
+end
+ret 2
+end
+
+fn ltx_quant_hmma_enabled to bool
+mode = get ltxQuantHmmaMode 0
+if eq mode 0
+mode = ltx_scan_quant_hmma_env
+put ltxQuantHmmaMode 0 mode
+end
+ret ge mode 2
+end
+
+fn ltx_set_quant_hmma en ulong to void
+if eq en 0
+put ltxQuantHmmaMode 0 1
+else
+if eq en 2
+put ltxQuantHmmaMode 0 3
+else
+put ltxQuantHmmaMode 0 2
+end
+end
+end
+
+fn ltx_get_quant_hmma to ulong
+ensures le result 1
+if ltx_quant_hmma_enabled
+ret 1
+end
+ret 0
 end
 
 note Emit SPIR-V 1.3 head transpose kernel: [T, H, 128] <-> [H, T, 128] in VK_BUF_WORK
@@ -99,6 +179,11 @@ if eq get ltxExtPipes i 0
 ret false
 end
 end
+note Optional SM_89 Tensor-Core HMMA quant pipelines (0 on Vulkan 1.1 -> seamless scalar fallback)
+put ltxQuantHmmaPipes 0 vk_create_pipeline SPV_BASE emit_fp8_e4m3_hmma_buf 16
+put ltxQuantHmmaPipes 1 vk_create_pipeline SPV_BASE emit_fp8_e4m3_hmma_buf 17
+put ltxQuantHmmaPipes 2 vk_create_pipeline SPV_BASE emit_nvfp4_hmma_buf 16
+put ltxQuantHmmaPipes 3 vk_create_pipeline SPV_BASE emit_nvfp4_hmma_buf 17
 put ltxExtPipes 10 1
 ret true
 end
@@ -115,8 +200,10 @@ if not ltx_ensure_ext_pipes
 ret false
 end
 pSlot = ulong 2
+hslot = ulong 0
 if eq ar VK_BUF_LORA
 pSlot = ulong 3
+hslot = ulong 1
 else
 if ne ar VK_BUF_WT
 ret false
@@ -129,6 +216,10 @@ vk_w32 3084 uint shr offA 2
 vk_w32 3088 uint shr offB 2
 vk_w32 3092 uint shr offS 2
 vk_w32 3096 uint shr offC 2
+hpipe = get ltxQuantHmmaPipes hslot
+if and ltx_quant_hmma_enabled and ltx_can_hmma_quant M N K and eq and offA 15 0 ne hpipe 0
+ret vko_disp hpipe 7 div add N 63 64 div add M 63 64 1
+end
 ret vko_disp get ltxExtPipes pSlot 7 div add N 15 16 div add M 15 16 1
 end
 
@@ -149,8 +240,10 @@ if not ltx_ensure_ext_pipes
 ret false
 end
 pSlot = ulong 8
+hslot = ulong 2
 if eq ar VK_BUF_LORA
 pSlot = ulong 9
+hslot = ulong 3
 else
 if ne ar VK_BUF_WT
 ret false
@@ -164,6 +257,10 @@ vk_w32 3088 uint shr offB 2
 vk_w32 3092 uint shr offBS 2
 vk_w32 3096 uint shr offS 2
 vk_w32 3100 uint shr offC 2
+hpipe = get ltxQuantHmmaPipes hslot
+if and ltx_quant_hmma_enabled and ltx_can_hmma_quant M N K and eq and offA 15 0 ne hpipe 0
+ret vko_disp hpipe 8 div add N 63 64 div add M 63 64 1
+end
 ret vko_disp get ltxExtPipes pSlot 8 div add N 15 16 div add M 15 16 1
 end
 

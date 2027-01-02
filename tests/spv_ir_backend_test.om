@@ -1,0 +1,218 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega host verification test + 6 fail-closed negative-control mutants for
+note canonical SPIR-V IR front-end -> Apple Silicon AGX backend lowering:
+note   src/gpu/spv_ir.om -> src/gpu/spv_agx_cc.om -> src/gpu/agx_enc.om -> src/gpu/agx_arch.om.
+note Composes after: (hdr om2), agx_arch.om, agx_enc.om, spv_asm.om, spv_ir.om, spv_agx_cc.om.
+
+global vkIo uchar 65536
+global bSpvBuf uchar 16384
+
+text t_irbe_pass "SPV_IR_BACKEND_TEST PASS mutants=6/6\n"
+text t_irbe_fail "SPV_IR_BACKEND_TEST FAIL step="
+
+fn vk_w32 o ulong v uint to void
+  put vkIo o uchar and v 255
+  put vkIo add o 1 uchar and shr v 8 255
+  put vkIo add o 2 uchar and shr v 16 255
+  put vkIo add o 3 uchar and shr v 24 255
+end
+
+fn copy_spv_out to ulong
+  sz = spv_bytes
+  for i ulong sz bound 16384
+    put bSpvBuf i get vkIo add SPV_BASE i
+  end
+  ret sz
+end
+
+fn irbe_fail step ulong to int
+  ign = write 2 t_irbe_fail 0 len t_irbe_fail
+  b = new uchar 4 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn emit_vecadd_spv to ulong
+  spv_preamble 64 64 1 1
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  spv_i4 65 24 40 25 27
+  spv_i3 61 6 41 40
+  spv_load_f32 15 42 43 44 41
+  spv_load_f32 16 45 46 47 41
+  spv_i4 129 8 48 44 47
+  spv_store_f32 17 49 50 41 48
+  spv_op 1 253
+  spv_op 1 56
+  ret copy_spv_out
+end
+
+fn main to int
+  words = new uint 4096 0
+  nw_out = new ulong 1 0
+  meta = new ulong 8 0
+  insn = new uint 2 0
+
+  note =======================================================================
+  note POSITIVE 1: spvir_unpack_bytes + spvir_parse_module + spvir_check_backend_compat(AGX)
+  note             + agxcc_compile_bytes metadata & lowering parity
+  note =======================================================================
+  sz = emit_vecadd_spv
+  if ne spvir_unpack_bytes bSpvBuf sz words 4096 nw_out SPVIR_OK
+    ret irbe_fail 1
+  end
+  nw = get nw_out 0
+  if ne spvir_validate_header words nw SPVIR_OK
+    ret irbe_fail 2
+  end
+  if ne spvir_parse_module words nw meta SPVIR_OK
+    ret irbe_fail 3
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_AGX SPVIR_OK
+    ret irbe_fail 4
+  end
+  if ne spvir_decode_insn words nw 5 insn SPVIR_OK
+    ret irbe_fail 5
+  end
+  if or eq get insn 0 0 ne get insn 1 SPVIR_OP_CAPABILITY
+    ret irbe_fail 6
+  end
+
+  if not agxcc_compile_bytes bSpvBuf sz
+    ret irbe_fail 10
+  end
+  if ne agxcc_get_err AGXCC_ERR_NONE
+    ret irbe_fail 11
+  end
+  note Verify spv_agx_cc cached IR metadata matches direct spv_ir decode 1:1
+  if ne agxcc_get_ir_meta SPVIR_META_VERSION get meta SPVIR_META_VERSION
+    ret irbe_fail 12
+  end
+  if ne agxcc_get_ir_meta SPVIR_META_BOUND get meta SPVIR_META_BOUND
+    ret irbe_fail 13
+  end
+  if ne agxcc_get_ir_meta SPVIR_META_INSN_COUNT get meta SPVIR_META_INSN_COUNT
+    ret irbe_fail 14
+  end
+  if ne agxcc_get_ir_meta SPVIR_META_LOCAL_X ulong agxcc_get_lx
+    ret irbe_fail 15
+  end
+  if ne agxcc_get_ir_meta SPVIR_META_FN_COUNT 1
+    ret irbe_fail 16
+  end
+  if eq agxcc_get_insns 0
+    ret irbe_fail 17
+  end
+
+  note =======================================================================
+  note NEGATIVE-CONTROL MUTANTS (6 fail-closed checks through spv_ir -> spv_agx_cc)
+  note =======================================================================
+
+  note Mutant 1: Corrupt SPIR-V magic (0xbadc0ffe) must fail closed in both spv_ir & spv_agx_cc
+  m_magic = new uint 8 0
+  put m_magic 0 0xbadc0ffe
+  put m_magic 1 0x00010300
+  put m_magic 3 16
+  if ne spvir_validate_header m_magic 8 SPVIR_ERR_MAGIC
+    ret irbe_fail 20
+  end
+  if agxcc_compile_u32 m_magic 8
+    ret irbe_fail 21
+  end
+  if ne agxcc_get_err AGXCC_ERR_MAGIC
+    ret irbe_fail 22
+  end
+
+  note Mutant 2: Truncated header (< 20 bytes / < 5 words) must fail closed
+  if ne spvir_validate_header words 4 SPVIR_ERR_TRUNC
+    ret irbe_fail 30
+  end
+  if ne spvir_unpack_bytes bSpvBuf 16 words 4096 nw_out SPVIR_ERR_TRUNC
+    ret irbe_fail 31
+  end
+  if agxcc_compile_bytes bSpvBuf 16
+    ret irbe_fail 32
+  end
+  if ne agxcc_get_err AGXCC_ERR_SIZE
+    ret irbe_fail 33
+  end
+
+  note Mutant 3: Zero word_count instruction must fail closed
+  m_zwc = new uint 6 0
+  put m_zwc 0 SPVIR_MAGIC
+  put m_zwc 1 0x00010300
+  put m_zwc 3 16
+  put m_zwc 5 17
+  if ne spvir_decode_insn m_zwc 6 5 insn SPVIR_ERR_INSN_ZERO
+    ret irbe_fail 40
+  end
+  if agxcc_compile_u32 m_zwc 6
+    ret irbe_fail 41
+  end
+  if ne agxcc_get_err AGXCC_ERR_TRUNC
+    ret irbe_fail 42
+  end
+
+  note Mutant 4: OOB bound (bound == 0 and bound > AGXCC_MAX_IDS) must fail closed
+  m_bnd0 = new uint 6 0
+  put m_bnd0 0 SPVIR_MAGIC
+  put m_bnd0 1 0x00010300
+  put m_bnd0 3 0
+  put m_bnd0 5 or shl uint 1 16 0
+  if ne spvir_validate_header m_bnd0 6 SPVIR_ERR_BOUND
+    ret irbe_fail 50
+  end
+  if agxcc_compile_u32 m_bnd0 6
+    ret irbe_fail 51
+  end
+  if ne agxcc_get_err AGXCC_ERR_BOUND
+    ret irbe_fail 52
+  end
+  put m_bnd0 3 4096
+  if agxcc_compile_u32 m_bnd0 6
+    ret irbe_fail 53
+  end
+  if ne agxcc_get_err AGXCC_ERR_BOUND
+    ret irbe_fail 54
+  end
+
+  note Mutant 5: Ada-only custom OpExtInst (206) must be rejected by AGX backend via spv_ir
+  m_ada = new uint 16 0
+  put m_ada 0 SPVIR_MAGIC
+  put m_ada 1 0x00010300
+  put m_ada 3 32
+  put m_ada 5 or shl uint 5 16 SPVIR_OP_EXT_INST
+  put m_ada 6 6
+  put m_ada 7 10
+  put m_ada 8 1
+  put m_ada 9 206
+  put m_ada 10 or shl uint 1 16 253
+  if agxcc_compile_u32 m_ada 11
+    ret irbe_fail 60
+  end
+  if ne agxcc_get_err AGXCC_ERR_UNSUPPORTED
+    ret irbe_fail 61
+  end
+
+  note Mutant 6: PhysicalStorageBuffer capability (5347) must be rejected by AGX backend via spv_ir
+  m_phys = new uint 10 0
+  put m_phys 0 SPVIR_MAGIC
+  put m_phys 1 0x00010300
+  put m_phys 3 32
+  put m_phys 5 or shl uint 2 16 SPVIR_OP_CAPABILITY
+  put m_phys 6 SPVIR_CAP_PHYS_STORAGE_BUF
+  put m_phys 7 or shl uint 1 16 253
+  if agxcc_compile_u32 m_phys 8
+    ret irbe_fail 70
+  end
+  if ne agxcc_get_err AGXCC_ERR_UNSUPPORTED
+    ret irbe_fail 71
+  end
+
+  ign = write 1 t_irbe_pass 0 len t_irbe_pass
+  ret 0
+end

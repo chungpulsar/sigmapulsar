@@ -1,0 +1,386 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Shared 64x64x32 HMMA.16816.F32.BF16 Tensor-Core Tile Helpers (Layer 3 GPU).
+note Composes after: spv_asm.om (zero syscalls, zero libc, 100% Pure Omega 2.1.7).
+note Eliminates duplicated SM_89 Tensor-Core scaffolding across quantized GEMM kernels
+note (FP8 E4M3FN, NVFP4 E2M1, and future MXFP4/INT8/Q4_0 kernels):
+note   - 64x64 output tile per 256-thread (8-warp, 4x2 warp grid, 16x32/warp) workgroup
+note   - Double-buffered ping-pong XOR-swizzled BF16 shA[2*64*32] + shB[2*64*32] (16 KiB SMEM)
+note   - Async 2x LDG.E.128 A prefetch + FP32->BF16x2 STS.128 store into XOR-swizzled shA
+note   - 3-quad (12-reg) K=32 step: 6x LDSM.16.M88.4 + 8x HMMA.16816.F32.BF16
+note   - Coalesced bounds-safe 16x32 warp-fragment epilogue scaled by per-col FP32 S[col]
+note
+note STANDARD HMMA64 SSA ID CONTRACT (required by all helpers in this file):
+note   From spv_preamble (spv_asm.om):
+note     %6=uint, %8=float, %9=bool, %15=WORK, %16=WT, %17=LORA,
+note     %27=0, %28=1, %29=16, %30=2, %33=LocalId, %34=WorkgroupId, %35=256, %38=ptr_fn_u32
+note   From spv_hmma64_decl_smem_consts (fixed IDs [%41..%49] and [%50..%58]):
+note     %41=v4f, %42=v4u, %43=ptr_fn_v4f, %44=uint(2048), %45=uint[2048],
+note     %46=ptr_wg_arr, %47=ptr_wg_u32, %48=shA, %49=shB
+note     %50=3, %51=4, %52=5, %53=6, %54=7, %55=8, %56=15, %57=31, %58=10
+note   From spv_hmma64_decl_accs / spv_hmma64_zero_accs (fixed IDs [%70..%78]):
+note     %70..%73=4x v4f FP32 accumulators (16x32 warp tile), %74=uint loop counter,
+note     %75..%78=quad_zero dummies
+note   From spv_hmma64_load_ids (fixed IDs [%90..%95]):
+note     %91=wgX, %93=wgY, %95=tid
+note   Relocatable helpers take an explicit base ID `id0` and consume exact documented spans:
+note     spv_hmma64_a_base          : [id0 .. id0+10]  (11 IDs; wr_row=+0, wr_seg=+1, k_off=+2, aBase=+10)
+note     spv_hmma64_ldsm_offsets    : [id0 .. id0+31]  (32 IDs; shW=+5, shA_k0=+19, shB_k0=+31)
+note     spv_hmma64_a_prefetch      : [id0 .. id0+32]  (33 IDs; A f32s at +{11,14,17,20,23,26,29,32})
+note     spv_hmma64_a_store         : [id0 .. id0+5]   (6 IDs)
+note     spv_hmma64_step            : [id0 .. id0+23]  (24 IDs)
+note     spv_hmma64_epilogue_scaled : [id0 .. id0+209] (210 IDs; entry OpLabel is id0)
+
+const SPV_HMMA64_TILE         ulong 64
+const SPV_HMMA64_THREADS      uint  256
+const SPV_HMMA64_OFF_WR_ROW   uint  0
+const SPV_HMMA64_OFF_WR_SEG   uint  1
+const SPV_HMMA64_OFF_K_OFF    uint  2
+const SPV_HMMA64_OFF_ABASE    uint  10
+const SPV_HMMA64_ABASE_IDS    uint  11
+const SPV_HMMA64_OFF_SHW      uint  5
+const SPV_HMMA64_OFF_SHA      uint  19
+const SPV_HMMA64_OFF_SHB      uint  31
+const SPV_HMMA64_LDSM_IDS     uint  32
+const SPV_HMMA64_APRE_IDS     uint  33
+const SPV_HMMA64_ASTORE_IDS   uint  6
+const SPV_HMMA64_STEP_IDS     uint  24
+const SPV_HMMA64_EPILOGUE_IDS uint  210
+
+note Validate GEMM dimensions for 64x64x32 HMMA tile kernels (M>0, N>0, K>0, K%32==0).
+fn spv_hmma64_valid_dims M ulong N ulong K ulong to bool
+  if eq M 0
+    ret false
+  end
+  if eq N 0
+    ret false
+  end
+  if eq K 0
+    ret false
+  end
+  if ne rem K 32 0
+    ret false
+  end
+  ret true
+end
+
+note Validate that a relocatable helper span [id0 .. id0+count-1] fits strictly below spv_bound
+note and does not collide with the fixed preamble IDs [0..39].
+fn spv_hmma64_id_range_ok id0 uint count uint spv_bound uint to bool
+  if lt id0 40
+    ret false
+  end
+  if eq count 0
+    ret false
+  end
+  if gt add ulong id0 ulong count ulong spv_bound
+    ret false
+  end
+  ret true
+end
+
+note Emit shared 64x64x32 HMMA types, double-buffered SMEM shA/shB, and core constants.
+note Fixed IDs emitted:
+note   [%41..%49]: v4f, v4u, ptr_fn_v4f, uint(2048), uint[2048], ptr_wg_arr, ptr_wg_u32, shA, shB
+note   [%50..%58]: uint constants 3, 4, 5, 6, 7, 8, 15, 31, 10
+note Note: %40 is intentionally left free for caller-specific constants/types.
+fn spv_hmma64_decl_smem_consts to void
+  spv_i3 23 41 8 4
+  spv_i3 23 42 6 4
+  spv_i3 32 43 7 41
+  spv_i3 43 6 44 2048
+  spv_i3 28 45 6 44
+  spv_i3 32 46 4 45
+  spv_i3 32 47 4 6
+  spv_i3 59 46 48 4
+  spv_i3 59 46 49 4
+
+  spv_i3 43 6 50 3
+  spv_i3 43 6 51 4
+  spv_i3 43 6 52 5
+  spv_i3 43 6 53 6
+  spv_i3 43 6 54 7
+  spv_i3 43 6 55 8
+  spv_i3 43 6 56 15
+  spv_i3 43 6 57 31
+  spv_i3 43 6 58 10
+end
+
+note Declare 4x v4f FP32 warp accumulators (%70..%73) and uint K-tile counter (%74).
+note Fixed IDs emitted: [%70..%74].
+fn spv_hmma64_decl_accs to void
+  for a uint 4
+    spv_i3 59 43 add uint 70 a 7
+  end
+  spv_i3 59 38 74 7
+end
+
+note Zero-initialize 4x v4f FP32 warp accumulators (%70..%73).
+note Fixed IDs emitted: [%75..%78].
+fn spv_hmma64_zero_accs to void
+  for a uint 4
+    spv_quad_zero add uint 75 a add uint 70 a
+  end
+end
+
+note Load WorkgroupId.x (%91), WorkgroupId.y (%93), and LocalInvocationId.x (%95).
+note Fixed IDs emitted: [%90..%95].
+fn spv_hmma64_load_ids to void
+  spv_i4 65 24 90 34 27
+  spv_i3 61 6 91 90
+  spv_i4 65 24 92 34 28
+  spv_i3 61 6 93 92
+  spv_i4 65 24 94 33 27
+  spv_i3 61 6 95 94
+end
+
+note Compute A-tile writer coordinates and clamped row base offset into WORK (%15).
+note Uses IDs [id0 .. id0+10] (SPV_HMMA64_ABASE_IDS = 11 IDs):
+note   id0+0  = wr_row = tid >> 2 (0..63)
+note   id0+1  = wr_seg = tid & 3  (0..3, 8 f32s per segment)
+note   id0+2  = k_off  = wr_seg << 3 (0, 8, 16, 24)
+note   id0+10 = aBase  = offA + (row < M ? row : 0) * (k_units << k_shift) + k_off
+note Inputs:
+note   tid_id     = LocalInvocationId.x (e.g. %95)
+note   wgy_id     = WorkgroupId.y (e.g. %93)
+note   m_id       = M (rows of A)
+note   k_units_id = K4 (for FP8, k_shift_id=%30=2) or K16 (for NVFP4, k_shift_id=%51=4)
+note   k_shift_id = constant ID for log2(K / k_units)
+note   off_a_id   = offA (f32 element offset of A in WORK)
+fn spv_hmma64_a_base id0 uint tid_id uint wgy_id uint m_id uint k_units_id uint k_shift_id uint off_a_id uint to void
+  spv_i4 194 6 id0 tid_id 30
+  spv_i4 199 6 add id0 1 tid_id 50
+  spv_i4 196 6 add id0 2 add id0 1 50
+  spv_i4 196 6 add id0 3 wgy_id 53
+  spv_i4 128 6 add id0 4 add id0 3 id0
+  spv_i4 176 9 add id0 5 add id0 4 m_id
+  spv_i5 169 6 add id0 6 add id0 5 add id0 4 27
+  spv_i4 196 6 add id0 7 k_units_id k_shift_id
+  spv_i4 132 6 add id0 8 add id0 6 add id0 7
+  spv_i4 128 6 add id0 9 off_a_id add id0 8
+  spv_i4 128 6 add id0 10 add id0 9 add id0 2
+end
+
+note Compute XOR-swizzled SMEM write offset (shW) and LDSM.16.M88.4 base read offsets
+note for shA (shA_k0) and shB (shB_k0) in uint words (bank-conflict-free 64x32 BF16 layout).
+note Uses IDs [id0 .. id0+31] (SPV_HMMA64_LDSM_IDS = 32 IDs):
+note   id0+5  (SPV_HMMA64_OFF_SHW) = shW    (STS.128 write offset for this thread)
+note   id0+19 (SPV_HMMA64_OFF_SHA) = shA_k0 (LDSM base read offset for shA K=0..15)
+note   id0+31 (SPV_HMMA64_OFF_SHB) = shB_k0 (LDSM base read offset for shB K=0..15)
+note Inputs:
+note   tid_id    = LocalInvocationId.x (e.g. %95)
+note   wr_row_id = tid >> 2 (e.g. %110)
+note   wr_seg_id = tid & 3  (e.g. %111)
+fn spv_hmma64_ldsm_offsets id0 uint tid_id uint wr_row_id uint wr_seg_id uint to void
+  note shW = (wr_row << 4) + ((wr_seg ^ ((wr_row >> 1) & 3)) << 2)
+  spv_i4 194 6 id0 wr_row_id 28
+  spv_i4 199 6 add id0 1 id0 50
+  spv_i4 198 6 add id0 2 wr_seg_id add id0 1
+  spv_i4 196 6 add id0 3 wr_row_id 51
+  spv_i4 196 6 add id0 4 add id0 2 30
+  spv_i4 128 6 add id0 5 add id0 3 add id0 4
+
+  note shA_k0 for 4x2 warp grid (wy = warp>>1, wx = warp&1)
+  spv_i4 194 6 add id0 6 tid_id 52
+  spv_i4 199 6 add id0 7 tid_id 57
+  spv_i4 194 6 add id0 8 add id0 6 28
+  spv_i4 199 6 add id0 9 add id0 6 28
+  spv_i4 196 6 add id0 10 add id0 8 51
+  spv_i4 199 6 add id0 11 add id0 7 56
+  spv_i4 128 6 add id0 12 add id0 10 add id0 11
+  spv_i4 194 6 add id0 13 add id0 7 51
+  spv_i4 194 6 add id0 14 add id0 12 28
+  spv_i4 199 6 add id0 15 add id0 14 50
+  spv_i4 198 6 add id0 16 add id0 13 add id0 15
+  spv_i4 196 6 add id0 17 add id0 12 51
+  spv_i4 196 6 add id0 18 add id0 16 30
+  spv_i4 128 6 add id0 19 add id0 17 add id0 18
+
+  note shB_k0 for 4x2 warp grid
+  spv_i4 196 6 add id0 20 add id0 9 52
+  spv_i4 199 6 add id0 21 add id0 7 54
+  spv_i4 196 6 add id0 22 add id0 13 50
+  spv_i4 128 6 add id0 23 add id0 20 add id0 21
+  spv_i4 128 6 add id0 24 add id0 23 add id0 22
+  spv_i4 194 6 add id0 25 add id0 7 50
+  spv_i4 199 6 add id0 26 add id0 25 28
+  spv_i4 194 6 add id0 27 add id0 21 28
+  spv_i4 198 6 add id0 28 add id0 26 add id0 27
+  spv_i4 196 6 add id0 29 add id0 24 51
+  spv_i4 196 6 add id0 30 add id0 28 30
+  spv_i4 128 6 add id0 31 add id0 29 add id0 30
+end
+
+note Issue async 2x LDG.E.128 prefetch of 8 contiguous FP32 activations from WORK (%15)
+note at aBase + (tile_id << 5) + 0..7.
+note Uses IDs [id0 .. id0+32] (SPV_HMMA64_APRE_IDS = 33 IDs):
+note   id0+0     = kA = tile_id << 5
+note   id0+1..8  = idxA0..7
+note   id0+9..32 = 8x f32 loads; loaded FP32 values are at id0 + {11,14,17,20,23,26,29,32}.
+fn spv_hmma64_a_prefetch id0 uint abase_id uint tile_id uint to void
+  spv_i4 196 6 id0 tile_id 52
+  spv_i4 128 6 add id0 1 abase_id id0
+  spv_i4 128 6 add id0 2 add id0 1 28
+  spv_i4 128 6 add id0 3 add id0 1 30
+  spv_i4 128 6 add id0 4 add id0 1 50
+  spv_i4 128 6 add id0 5 add id0 1 51
+  spv_i4 128 6 add id0 6 add id0 1 52
+  spv_i4 128 6 add id0 7 add id0 1 53
+  spv_i4 128 6 add id0 8 add id0 1 54
+  spv_load_f32_a16 15 add id0 9  add id0 10 add id0 11 add id0 1
+  spv_load_f32     15 add id0 12 add id0 13 add id0 14 add id0 2
+  spv_load_f32     15 add id0 15 add id0 16 add id0 17 add id0 3
+  spv_load_f32     15 add id0 18 add id0 19 add id0 20 add id0 4
+  spv_load_f32_a16 15 add id0 21 add id0 22 add id0 23 add id0 5
+  spv_load_f32     15 add id0 24 add id0 25 add id0 26 add id0 6
+  spv_load_f32     15 add id0 27 add id0 28 add id0 29 add id0 7
+  spv_load_f32     15 add id0 30 add id0 31 add id0 32 add id0 8
+end
+
+note Pack 8 prefetched FP32 activations (from spv_hmma64_a_prefetch at a_ld0) into 4x BF16x2
+note and store via STS.128 into XOR-swizzled shA (%48) at shw_id.
+note Uses IDs [id0 .. id0+5] (SPV_HMMA64_ASTORE_IDS = 6 IDs).
+fn spv_hmma64_a_store id0 uint a_ld0 uint shw_id uint to void
+  spv_pack_bf16x2 id0 add a_ld0 11 add a_ld0 14
+  spv_pack_bf16x2 add id0 1 add a_ld0 17 add a_ld0 20
+  spv_pack_bf16x2 add id0 2 add a_ld0 23 add a_ld0 26
+  spv_pack_bf16x2 add id0 3 add a_ld0 29 add a_ld0 32
+  spv_i4 65 47 add id0 4 48 shw_id
+  spv_sts128_wg add id0 5 add id0 4 id0 add id0 1 add id0 2 add id0 3
+end
+
+note 3-quad (12-reg) K=32 Tensor Core step: 6x LDSM.16.M88.4 + 8x HMMA.16816.F32.BF16.
+note Accumulates into fixed warp accumulators %70..%73 from shA (%48) and shB (%49).
+note Uses IDs [id0 .. id0+23] (SPV_HMMA64_STEP_IDS = 24 IDs).
+note Inputs:
+note   sha0_id = ping-pong shA LDSM offset (shA_k0 + cur_buf)
+note   shb0_id = ping-pong shB LDSM offset (shB_k0 + cur_buf)
+fn spv_hmma64_step id0 uint sha0_id uint shb0_id uint to void
+  spv_i4 198 6 id0 sha0_id 55
+  spv_i4 198 6 add id0 1 shb0_id 55
+  spv_i4 65 47 add id0 2 48 sha0_id
+  spv_i4 65 47 add id0 3 49 shb0_id
+  spv_i4 128 6 add id0 4 shb0_id 35
+  spv_i4 65 47 add id0 5 49 add id0 4
+  spv_i4 65 47 add id0 6 48 id0
+  spv_i4 65 47 add id0 7 49 add id0 1
+  spv_i4 128 6 add id0 8 add id0 1 35
+  spv_i4 65 47 add id0 9 49 add id0 8
+
+  spv_ldsm_m88_4 42 add id0 10 add id0 2
+  spv_ldsm_m88_4 42 add id0 11 add id0 3
+  spv_ldsm_m88_4 42 add id0 12 add id0 5
+  spv_hmma_16816 add id0 13 70 add id0 10 add id0 11 0 1
+  spv_hmma_16816 add id0 14 71 add id0 10 add id0 11 1 1
+  spv_ldsm_m88_4 42 add id0 15 add id0 7
+  spv_hmma_16816 add id0 16 72 add id0 10 add id0 12 0 1
+  spv_hmma_16816 add id0 17 73 add id0 10 add id0 12 1 0
+  spv_ldsm_m88_4 42 add id0 18 add id0 6
+  spv_ldsm_m88_4 42 add id0 19 add id0 9
+  spv_hmma_16816 add id0 20 70 add id0 18 add id0 15 0 1
+  spv_hmma_16816 add id0 21 71 add id0 18 add id0 15 1 1
+  spv_hmma_16816 add id0 22 72 add id0 18 add id0 19 0 1
+  spv_hmma_16816 add id0 23 73 add id0 18 add id0 19 1 0
+end
+
+note Emit bounds-safe 16x32 warp-fragment epilogue storing C[offC + row*N + col] = acc * S[offScale + col].
+note Uses IDs [id0 .. id0+209] (SPV_HMMA64_EPILOGUE_IDS = 210 IDs; max emitted ID is id0+206):
+note   id0+0        = entry OpLabel (jump target from K-loop drain or zero-tile skip)
+note   id0+1..6     = reload wgX (+2), wgY (+4), tid (+6)
+note   id0+7..13    = warp/lane/wy/wx/lane_row/lane_col
+note   id0+14..18   = row0 (+17), row1 (+18)
+note   id0+19..29   = col0..col7 (+22..+29)
+note   id0+30..37   = col_c < N predicates (+30..+37)
+note   id0+38..41   = 4x v4f accumulator loads from %70..%73
+note   id0+42..81   = 8x clamped per-col FP32 scale loads from buf_var (5 IDs each; f32 at +4)
+note   id0+82..209  = 2 row-half guarded store loops (64 IDs each; max id0+82+64+60 = id0+206)
+note Inputs:
+note   buf_var      = StorageBuffer variable ID containing scales S[N] (16=WT, 17=LORA)
+note   m_id, n_id   = M, N dimension SSA IDs
+note   off_scale_id = offScale (f32 offset of S[N] in buf_var)
+note   off_c_id     = offC (f32 offset of C in WORK %15)
+fn spv_hmma64_epilogue_scaled id0 uint buf_var uint m_id uint n_id uint off_scale_id uint off_c_id uint to void
+  spv_i1 248 id0
+  spv_i4 65 24 add id0 1 34 27
+  spv_i3 61 6 add id0 2 add id0 1
+  spv_i4 65 24 add id0 3 34 28
+  spv_i3 61 6 add id0 4 add id0 3
+  spv_i4 65 24 add id0 5 33 27
+  spv_i3 61 6 add id0 6 add id0 5
+
+  spv_i4 194 6 add id0 7 add id0 6 52
+  spv_i4 199 6 add id0 8 add id0 6 57
+  spv_i4 194 6 add id0 9 add id0 7 28
+  spv_i4 199 6 add id0 10 add id0 7 28
+  spv_i4 194 6 add id0 11 add id0 8 30
+  spv_i4 199 6 add id0 12 add id0 8 50
+  spv_i4 196 6 add id0 13 add id0 12 28
+
+  spv_i4 196 6 add id0 14 add id0 4 53
+  spv_i4 196 6 add id0 15 add id0 9 51
+  spv_i4 128 6 add id0 16 add id0 14 add id0 15
+  spv_i4 128 6 add id0 17 add id0 16 add id0 11
+  spv_i4 128 6 add id0 18 add id0 17 55
+
+  spv_i4 196 6 add id0 19 add id0 2 53
+  spv_i4 196 6 add id0 20 add id0 10 52
+  spv_i4 128 6 add id0 21 add id0 19 add id0 20
+  spv_i4 128 6 add id0 22 add id0 21 add id0 13
+
+  note col_c offsets {0, 1, 8, 9, 16, 17, 24, 25} using only standard constants %28(1), %55(8), %29(16)
+  spv_i4 128 6 add id0 23 add id0 22 28
+  spv_i4 128 6 add id0 24 add id0 22 55
+  spv_i4 128 6 add id0 25 add id0 24 28
+  spv_i4 128 6 add id0 26 add id0 22 29
+  spv_i4 128 6 add id0 27 add id0 26 28
+  spv_i4 128 6 add id0 28 add id0 26 55
+  spv_i4 128 6 add id0 29 add id0 28 28
+
+  for c uint 8
+    cid = add add id0 22 c
+    spv_i4 176 9 add add id0 30 c cid n_id
+  end
+  for a uint 4
+    spv_i3 61 41 add add id0 38 a add uint 70 a
+  end
+
+  note Load per-col FP32 scale S[offScale + safe_col] once per column (8 loads for 16 outputs)
+  for c uint 8
+    sb = add add id0 42 mul c 5
+    cid = add add id0 22 c
+    cok_id = add add id0 30 c
+    spv_i5 169 6 sb cok_id cid 27
+    spv_i4 128 6 add sb 1 off_scale_id sb
+    spv_load_f32 buf_var add sb 2 add sb 3 add sb 4 add sb 1
+  end
+
+  for rh uint 2
+    row_id = add add id0 17 rh
+    rb_id = add add id0 82 mul rh 64
+    spv_i4 176 9 rb_id row_id m_id
+    spv_i2 247 add rb_id 2 0
+    spv_i3 250 rb_id add rb_id 1 add rb_id 2
+    spv_i1 248 add rb_id 1
+    spv_i4 132 6 add rb_id 3 row_id n_id
+    spv_i4 128 6 add rb_id 4 off_c_id add rb_id 3
+    for c uint 8
+      b_idx = shr c 1
+      comp = add mul rh 2 and c 1
+      col_id = add add id0 22 c
+      cok_id = add add id0 30 c
+      qv_id = add add id0 38 b_idx
+      sc_f_id = add add add id0 42 mul c 5 4
+      cb_id = add add rb_id 5 mul c 7
+      spv_i2 247 add cb_id 1 0
+      spv_i3 250 cok_id cb_id add cb_id 1
+      spv_i1 248 cb_id
+      spv_i4 81 8 add cb_id 2 qv_id comp
+      spv_i4 133 8 add cb_id 3 add cb_id 2 sc_f_id
+      spv_i4 128 6 add cb_id 4 add rb_id 4 col_id
+      spv_store_f32 15 add cb_id 5 add cb_id 6 add cb_id 4 add cb_id 3
+      spv_i1 249 add cb_id 1
+      spv_i1 248 add cb_id 1
+    end
+    spv_i1 249 add rb_id 2
+    spv_i1 248 add rb_id 2
+  end
+end

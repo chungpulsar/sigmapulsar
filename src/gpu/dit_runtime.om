@@ -39,9 +39,15 @@ const DITRT_PIPE_SWIGLU      ulong 5
 const DITRT_PIPE_ADALN_ZERO  ulong 6
 const DITRT_NUM_PIPES        ulong 7
 
+const DITRT_HMMA_PIPE_FP8    ulong 0
+const DITRT_HMMA_PIPE_NVFP4  ulong 1
+const DITRT_NUM_HMMA_PIPES   ulong 2
+
 note Push-constant staging offset inside vkIo (matches direct SM_89 runtime convention)
 const DITRT_PC_OFF           ulong 3072
 const DITRT_LINEAR_CFG_LEN   ulong 8
+
+text ditrtEnvQuantHmma       "OMEGAPULSAR_QUANT_HMMA="
 
 note =========================================================================
 note Runtime State Globals
@@ -52,6 +58,9 @@ global ditrtLastErr          int 1
 global ditrtCompileCount     ulong 1
 global ditrtDispatchCount    ulong 1
 global ditrtPipes            ulong 7
+global ditrtHmmaPipes        ulong 2
+global ditrtQuantHmmaMode    ulong 1
+global ditrtEnvBuf           uchar 64
 
 note =========================================================================
 note 1. Pipeline Cache Initialization & One-Shot Shader Compilation
@@ -63,9 +72,91 @@ fn ditrt_reset to void
   put ditrtLastErr 0 DITRT_OK
   put ditrtCompileCount 0 0
   put ditrtDispatchCount 0 0
+  put ditrtQuantHmmaMode 0 0
   for i ulong DITRT_NUM_PIPES bound 7
     put ditrtPipes i 0
   end
+  for j ulong DITRT_NUM_HMMA_PIPES bound 2
+    put ditrtHmmaPipes j 0
+  end
+end
+
+fn dit_rt_can_hmma_quant M ulong N ulong K ulong to bool
+  if or eq M 0 eq N 0
+    ret false
+  end
+  if or lt K 32 ne rem K 32 0
+    ret false
+  end
+  ret true
+end
+
+fn dit_rt_scan_quant_hmma_env to ulong
+  kl = len ditrtEnvQuantHmma
+  c = envcnt
+  i = ulong 0
+  while lt long i c bound 100000
+    k = envread i ditrtEnvBuf 0 63
+    if gt k 0
+      uk = ulong k
+      if ge uk add kl 1
+        m = true
+        for j ulong kl bound 32
+          if ne get ditrtEnvBuf j get ditrtEnvQuantHmma j
+            m = false
+            break
+          end
+        end
+        if m
+          if eq get ditrtEnvBuf kl 48
+            ret 1
+          end
+          ret 2
+        end
+      end
+    end
+    i = add i 1
+  end
+  ret 2
+end
+
+fn dit_rt_quant_hmma_enabled to bool
+  mode = get ditrtQuantHmmaMode 0
+  if eq mode 0
+    mode = dit_rt_scan_quant_hmma_env
+    put ditrtQuantHmmaMode 0 mode
+  end
+  ret eq mode 2
+end
+
+fn dit_rt_set_quant_hmma en ulong to void
+  if eq en 0
+    put ditrtQuantHmmaMode 0 1
+  else
+    put ditrtQuantHmmaMode 0 2
+  end
+end
+
+fn dit_rt_get_quant_hmma to ulong
+  ensures le result 1
+  if dit_rt_quant_hmma_enabled
+    ret 1
+  end
+  ret 0
+end
+
+fn dit_rt_fp8_pipe_sel M ulong N ulong K ulong p_scal ulong p_hmma ulong to ulong
+  if and dit_rt_quant_hmma_enabled and dit_rt_can_hmma_quant M N K ne p_hmma 0
+    ret p_hmma
+  end
+  ret p_scal
+end
+
+fn dit_rt_nvfp4_pipe_sel M ulong N ulong K ulong p_scal ulong p_hmma ulong to ulong
+  if and dit_rt_quant_hmma_enabled and dit_rt_can_hmma_quant M N K ne p_hmma 0
+    ret p_hmma
+  end
+  ret p_scal
 end
 
 note Compile all 7 shared DiT SPIR-V 1.3 shaders ONCE into cached SM_89 GPU pipelines.
@@ -133,6 +224,12 @@ fn ditrt_compile_all to int
   end
   put ditrtPipes DITRT_PIPE_ADALN_ZERO p_ada
 
+  note Optional SM_89 Tensor-Core HMMA quant pipelines (0 on Vulkan 1.1 -> seamless scalar fallback)
+  sz_fp8_h = emit_fp8_e4m3_hmma
+  put ditrtHmmaPipes DITRT_HMMA_PIPE_FP8 vk_create_pipeline SPV_BASE sz_fp8_h
+  sz_nv4_h = emit_nvfp4_hmma
+  put ditrtHmmaPipes DITRT_HMMA_PIPE_NVFP4 vk_create_pipeline SPV_BASE sz_nv4_h
+
   put ditrtCompileCount 0 add get ditrtCompileCount 0 DITRT_NUM_PIPES
   put ditrtCompiled 0 1
   put ditrtInit 0 1
@@ -173,6 +270,127 @@ note   cfg[5] = offBScale (u32 word offset of E4M3 micro-block scales in VK_BUF_
 note   cfg[6] = offScale  (f32 element offset of per-row FP32 scale S[N] in VK_BUF_WT)
 note   cfg[7] = offC      (f32 element offset of output C in VK_BUF_WORK)
 note =========================================================================
+fn dit_rt_linear_fp8_auto M ulong N ulong K ulong offA ulong offB ulong offS ulong offC ulong to int
+  ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
+  if eq get ditrtInit 0 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  if or eq M 0 or eq N 0 or eq K 0 ne rem K 4 0
+    put ditrtLastErr 0 DITRT_ERR_DIM
+    ret DITRT_ERR_DIM
+  end
+  p_scal = get ditrtPipes DITRT_PIPE_FP8
+  p_hmma = get ditrtHmmaPipes DITRT_HMMA_PIPE_FP8
+  use_hmma = false
+  if eq and offA 3 0
+    if ne dit_rt_fp8_pipe_sel M N K p_scal p_hmma p_scal
+      use_hmma = true
+    end
+  end
+  pipe = p_scal
+  if use_hmma
+    pipe = p_hmma
+  end
+  if eq pipe 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  k4 = div K 4
+  vk_w32 DITRT_PC_OFF uint M
+  vk_w32 add DITRT_PC_OFF 4 uint N
+  vk_w32 add DITRT_PC_OFF 8 uint k4
+  vk_w32 add DITRT_PC_OFF 12 uint offA
+  vk_w32 add DITRT_PC_OFF 16 uint offB
+  vk_w32 add DITRT_PC_OFF 20 uint offS
+  vk_w32 add DITRT_PC_OFF 24 uint offC
+  if not vk_cmd_begin
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  gx = div add N 15 16
+  gy = div add M 15 16
+  if use_hmma
+    gx = div add N 63 64
+    gy = div add M 63 64
+  end
+  vk_cmd_dispatch pipe DITRT_PC_OFF SPVFP8_PC_BYTES gx gy 1
+  if not vk_cmd_submit_wait
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  put ditrtDispatchCount 0 add get ditrtDispatchCount 0 1
+  put ditrtLastErr 0 DITRT_OK
+  ret DITRT_OK
+end
+
+fn dit_rt_linear_nvfp4_auto cfg view ulong * to int
+  ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
+  if eq get ditrtInit 0 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  if lt len cfg DITRT_LINEAR_CFG_LEN
+    put ditrtLastErr 0 DITRT_ERR_CFG
+    ret DITRT_ERR_CFG
+  end
+  m_dim = get cfg 0
+  n_dim = get cfg 1
+  k_dim = get cfg 2
+  off_a = get cfg 3
+  off_b = get cfg 4
+  off_bs = get cfg 5
+  off_sc = get cfg 6
+  off_c = get cfg 7
+  if or eq m_dim 0 or eq n_dim 0 or eq k_dim 0 ne rem k_dim 16 0
+    put ditrtLastErr 0 DITRT_ERR_DIM
+    ret DITRT_ERR_DIM
+  end
+  p_scal = get ditrtPipes DITRT_PIPE_NVFP4
+  p_hmma = get ditrtHmmaPipes DITRT_HMMA_PIPE_NVFP4
+  use_hmma = false
+  if eq and off_a 3 0
+    if ne dit_rt_nvfp4_pipe_sel m_dim n_dim k_dim p_scal p_hmma p_scal
+      use_hmma = true
+    end
+  end
+  pipe = p_scal
+  if use_hmma
+    pipe = p_hmma
+  end
+  if eq pipe 0
+    put ditrtLastErr 0 DITRT_ERR_UNINIT
+    ret DITRT_ERR_UNINIT
+  end
+  k16 = div k_dim 16
+  vk_w32 DITRT_PC_OFF uint m_dim
+  vk_w32 add DITRT_PC_OFF 4 uint n_dim
+  vk_w32 add DITRT_PC_OFF 8 uint k16
+  vk_w32 add DITRT_PC_OFF 12 uint off_a
+  vk_w32 add DITRT_PC_OFF 16 uint off_b
+  vk_w32 add DITRT_PC_OFF 20 uint off_bs
+  vk_w32 add DITRT_PC_OFF 24 uint off_sc
+  vk_w32 add DITRT_PC_OFF 28 uint off_c
+  if not vk_cmd_begin
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  gx = div add n_dim 15 16
+  gy = div add m_dim 15 16
+  if use_hmma
+    gx = div add n_dim 63 64
+    gy = div add m_dim 63 64
+  end
+  vk_cmd_dispatch pipe DITRT_PC_OFF SPVNV4_PC_BYTES gx gy 1
+  if not vk_cmd_submit_wait
+    put ditrtLastErr 0 DITRT_ERR_DISPATCH
+    ret DITRT_ERR_DISPATCH
+  end
+  put ditrtDispatchCount 0 add get ditrtDispatchCount 0 1
+  put ditrtLastErr 0 DITRT_OK
+  ret DITRT_OK
+end
+
 fn ditrt_linear_dispatch qtype uint cfg view ulong * to int
   ensures and ge result DITRT_OK le result DITRT_ERR_VRAM
   if eq get ditrtInit 0 0
@@ -507,4 +725,11 @@ fn ditrt_pipe_handle slot ulong to ulong
     ret 0
   end
   ret get ditrtPipes slot
+end
+
+fn ditrt_hmma_pipe_handle slot ulong to ulong
+  if ge slot DITRT_NUM_HMMA_PIPES
+    ret 0
+  end
+  ret get ditrtHmmaPipes slot
 end
