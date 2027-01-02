@@ -85,6 +85,7 @@ spv_sm120_test	src	src/gpu/bw_arch.om
 spv_sm120_test	src	src/gpu/sm120_enc.om
 spv_sm120_test	src	src/gpu/qmd_v5.om
 spv_sm120_test	src	src/gpu/spv_asm.om
+spv_sm120_test	src	src/gpu/spv_ir.om
 spv_sm120_test	src	src/gpu/spv_sm120_cc.om
 spv_sm120_test	src	tests/spv_sm120_test.om
 
@@ -103,6 +104,7 @@ spv_rdna3_test	hdr	om2
 spv_rdna3_test	src	src/gpu/rdna3_arch.om
 spv_rdna3_test	src	src/gpu/rdna3_enc.om
 spv_rdna3_test	src	src/gpu/spv_asm.om
+spv_rdna3_test	src	src/gpu/spv_ir.om
 spv_rdna3_test	src	src/gpu/spv_rdna3_cc.om
 spv_rdna3_test	src	tests/spv_rdna3_test.om
 
@@ -121,6 +123,7 @@ spv_xe2_test	hdr	om2
 spv_xe2_test	src	src/gpu/xe2_arch.om
 spv_xe2_test	src	src/gpu/xe2_enc.om
 spv_xe2_test	src	src/gpu/spv_asm.om
+spv_xe2_test	src	src/gpu/spv_ir.om
 spv_xe2_test	src	src/gpu/spv_xe2_cc.om
 spv_xe2_test	src	tests/spv_xe2_test.om
 
@@ -771,3 +774,76 @@ spv_ir_backend_test	src	src/gpu/spv_asm.om
 spv_ir_backend_test	src	src/gpu/spv_ir.om
 spv_ir_backend_test	src	src/gpu/spv_agx_cc.om
 spv_ir_backend_test	src	tests/spv_ir_backend_test.om
+
+vae_hmma_f16_test	req	/dev/nvidiactl
+vae_hmma_f16_test	src	src/gpu/vk_slot.om
+vae_hmma_f16_test	src	src/gpu/gpu_abi.om
+vae_hmma_f16_test	src	src/gpu/nvrm_ctx.om
+vae_hmma_f16_test	src	src/gpu/sm89_enc.om
+vae_hmma_f16_test	src	src/gpu/sm89_regalloc.om
+vae_hmma_f16_test	src	src/gpu/sm89_sched.om
+vae_hmma_f16_test	src	src/gpu/spv_sm89_cc.om
+vae_hmma_f16_test	src	src/gpu/qmd_v3.om
+vae_hmma_f16_test	src	src/gpu/spv_asm.om
+vae_hmma_f16_test	src	src/gpu/spv_diff_a.om
+vae_hmma_f16_test	src	src/gpu/spv_diff_b.om
+vae_hmma_f16_test	src	src/gpu/spv_gguf.om
+vae_hmma_f16_test	src	src/gpu/spv_dit.om
+vae_hmma_f16_test	src	src/gpu/spv_conv3d.om
+vae_hmma_f16_test	src	src/gpu/gguf.om
+vae_hmma_f16_test	src	src/gpu/st_read.om
+vae_hmma_f16_test	src	src/gpu/png_out.om
+vae_hmma_f16_test	src	src/gpu/vk_ops.om
+vae_hmma_f16_test	src	src/gpu/vk_diff_rt.om
+vae_hmma_f16_test	src	src/gpu/flux2_vae.om
+vae_hmma_f16_test	src	src/gpu/ltx25_vae.om
+vae_hmma_f16_test	src	tests/vae_hmma_f16_test.om
+
+ltx25_stream_dma_live_test	req	/dev/nvidiactl
+ltx25_stream_dma_live_test	src	src/gpu/vk_slot.om
+ltx25_stream_dma_live_test	src	src/gpu/gpu_abi.om
+ltx25_stream_dma_live_test	src	src/gpu/nvrm_ctx.om
+ltx25_stream_dma_live_test	src	src/gpu/sm89_enc.om
+ltx25_stream_dma_live_test	src	src/gpu/sm89_regalloc.om
+ltx25_stream_dma_live_test	src	src/gpu/sm89_sched.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_sm89_cc.om
+ltx25_stream_dma_live_test	src	src/gpu/qmd_v3.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_asm.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_diff_a.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_diff_b.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_gguf.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_dit.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_flash_attn.om
+ltx25_stream_dma_live_test	src	src/gpu/fp8_nvfp4.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_hmma_tile.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_fp8.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_nvfp4.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_dit_ops.om
+ltx25_stream_dma_live_test	src	src/gpu/fp8_loader.om
+ltx25_stream_dma_live_test	src	src/gpu/nvfp4_loader.om
+ltx25_stream_dma_live_test	src	src/gpu/gguf.om
+ltx25_stream_dma_live_test	src	src/gpu/st_read.om
+ltx25_stream_dma_live_test	src	src/gpu/vk_ops.om
+ltx25_stream_dma_live_test	src	src/gpu/dit_math.om
+ltx25_stream_dma_live_test	src	src/gpu/spv_ltx25.om
+ltx25_stream_dma_live_test	src	src/gpu/ltx25_dit.om
+ltx25_stream_dma_live_test	src	src/gpu/ltx25_vk.om
+ltx25_stream_dma_live_test	src	tests/ltx25_stream_dma_live_test.om
+
+spv_ir_all_backends_test	hdr	om2
+spv_ir_all_backends_test	src	src/gpu/bw_arch.om
+spv_ir_all_backends_test	src	src/gpu/sm120_enc.om
+spv_ir_all_backends_test	src	src/gpu/qmd_v5.om
+spv_ir_all_backends_test	src	src/gpu/rdna3_arch.om
+spv_ir_all_backends_test	src	src/gpu/rdna3_enc.om
+spv_ir_all_backends_test	src	src/gpu/xe2_arch.om
+spv_ir_all_backends_test	src	src/gpu/xe2_enc.om
+spv_ir_all_backends_test	src	src/gpu/agx_arch.om
+spv_ir_all_backends_test	src	src/gpu/agx_enc.om
+spv_ir_all_backends_test	src	src/gpu/spv_asm.om
+spv_ir_all_backends_test	src	src/gpu/spv_ir.om
+spv_ir_all_backends_test	src	src/gpu/spv_sm120_cc.om
+spv_ir_all_backends_test	src	src/gpu/spv_rdna3_cc.om
+spv_ir_all_backends_test	src	src/gpu/spv_xe2_cc.om
+spv_ir_all_backends_test	src	src/gpu/spv_agx_cc.om
+spv_ir_all_backends_test	src	tests/spv_ir_all_backends_test.om

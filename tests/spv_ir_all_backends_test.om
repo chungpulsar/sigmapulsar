@@ -1,0 +1,365 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega host verification test + 7 fail-closed negative-control mutants for
+note canonical SPIR-V IR front-end lowering across ALL 4 non-sm89 vendor backends:
+note   src/gpu/spv_ir.om -> {spv_sm120_cc, spv_rdna3_cc, spv_xe2_cc, spv_agx_cc}.om.
+note Composes after: (hdr om2), bw_arch.om, sm120_enc.om, qmd_v5.om, rdna3_arch.om,
+note   rdna3_enc.om, xe2_arch.om, xe2_enc.om, agx_arch.om, agx_enc.om, spv_asm.om,
+note   spv_ir.om, spv_sm120_cc.om, spv_rdna3_cc.om, spv_xe2_cc.om, spv_agx_cc.om.
+
+global vkIo uchar 65536
+global allSpvBuf uchar 16384
+
+text t_irall_pass "SPV_IR_ALL_BACKENDS_TEST PASS backends=4/4 mutants=7/7\n"
+text t_irall_fail "SPV_IR_ALL_BACKENDS_TEST FAIL step="
+
+fn vk_w32 o ulong v uint to void
+  put vkIo o uchar and v 255
+  put vkIo add o 1 uchar and shr v 8 255
+  put vkIo add o 2 uchar and shr v 16 255
+  put vkIo add o 3 uchar and shr v 24 255
+end
+
+fn copy_spv_out to ulong
+  sz = spv_bytes
+  for i ulong sz bound 16384
+    put allSpvBuf i get vkIo add SPV_BASE i
+  end
+  ret sz
+end
+
+fn irall_fail step ulong to int
+  ign = write 2 t_irall_fail 0 len t_irall_fail
+  b = new uchar 4 0
+  put b 0 uchar add 48 rem div step 100 10
+  put b 1 uchar add 48 rem div step 10 10
+  put b 2 uchar add 48 rem step 10
+  put b 3 10
+  ign2 = write 2 b 0 4
+  ret 1
+end
+
+fn emit_vecadd_spv to ulong
+  spv_preamble 64 64 1 1
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  spv_i4 65 24 40 25 27
+  spv_i3 61 6 41 40
+  spv_load_f32 15 42 43 44 41
+  spv_load_f32 16 45 46 47 41
+  spv_i4 129 8 48 44 47
+  spv_store_f32 17 49 50 41 48
+  spv_op 1 253
+  spv_op 1 56
+  ret copy_spv_out
+end
+
+fn main to int
+  words = new uint 4096 0
+  nw_out = new ulong 1 0
+  meta = new ulong 8 0
+  insn = new uint 2 0
+
+  note =======================================================================
+  note POSITIVE: Decode once with spv_ir, verify compat & lowering on ALL 4 backends
+  note =======================================================================
+  sz = emit_vecadd_spv
+  if ne spvir_unpack_bytes allSpvBuf sz words 4096 nw_out SPVIR_OK
+    ret irall_fail 1
+  end
+  nw = get nw_out 0
+  if ne spvir_validate_header words nw SPVIR_OK
+    ret irall_fail 2
+  end
+  if ne spvir_parse_module words nw meta SPVIR_OK
+    ret irall_fail 3
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_SM120 SPVIR_OK
+    ret irall_fail 4
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_RDNA3 SPVIR_OK
+    ret irall_fail 5
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_XE2 SPVIR_OK
+    ret irall_fail 6
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_AGX SPVIR_OK
+    ret irall_fail 7
+  end
+
+  note Backend 1: Blackwell SM_120 (spv_sm120_cc)
+  if not bwc_compile_bytes allSpvBuf sz
+    ret irall_fail 10
+  end
+  if or ne bwc_get_err BWC_ERR_NONE eq bw_get_ip 0
+    ret irall_fail 11
+  end
+  if or ne bwc_get_ir_meta SPVIR_META_VERSION get meta SPVIR_META_VERSION ne bwc_get_ir_meta SPVIR_META_BOUND get meta SPVIR_META_BOUND
+    ret irall_fail 12
+  end
+  if or ne bwc_get_ir_meta SPVIR_META_INSN_COUNT get meta SPVIR_META_INSN_COUNT ne bwc_get_ir_meta SPVIR_META_LOCAL_X ulong bwc_get_lx
+    ret irall_fail 13
+  end
+  if ne bwc_get_ir_meta SPVIR_META_FN_COUNT 1
+    ret irall_fail 14
+  end
+
+  note Backend 2: AMD RDNA 3 GFX11 (spv_rdna3_cc)
+  if not r3c_compile_bytes allSpvBuf sz
+    ret irall_fail 20
+  end
+  if or ne r3c_get_err R3C_ERR_NONE eq r3c_get_code_words 0
+    ret irall_fail 21
+  end
+  if or ne r3c_get_ir_meta SPVIR_META_VERSION get meta SPVIR_META_VERSION ne r3c_get_ir_meta SPVIR_META_BOUND get meta SPVIR_META_BOUND
+    ret irall_fail 22
+  end
+  if or ne r3c_get_ir_meta SPVIR_META_INSN_COUNT get meta SPVIR_META_INSN_COUNT ne r3c_get_ir_meta SPVIR_META_LOCAL_X ulong r3c_get_lx
+    ret irall_fail 23
+  end
+  if ne r3c_get_ir_meta SPVIR_META_FN_COUNT 1
+    ret irall_fail 24
+  end
+
+  note Backend 3: Intel Arc Xe2 (spv_xe2_cc)
+  if not xec_compile_bytes allSpvBuf sz
+    ret irall_fail 30
+  end
+  if or ne xec_get_err XEC_ERR_NONE eq xec_get_insns 0
+    ret irall_fail 31
+  end
+  if or ne xec_get_ir_meta SPVIR_META_VERSION get meta SPVIR_META_VERSION ne xec_get_ir_meta SPVIR_META_BOUND get meta SPVIR_META_BOUND
+    ret irall_fail 32
+  end
+  if or ne xec_get_ir_meta SPVIR_META_INSN_COUNT get meta SPVIR_META_INSN_COUNT ne xec_get_ir_meta SPVIR_META_LOCAL_X ulong xec_get_lx
+    ret irall_fail 33
+  end
+  if ne xec_get_ir_meta SPVIR_META_FN_COUNT 1
+    ret irall_fail 34
+  end
+
+  note Backend 4: Apple Silicon AGX (spv_agx_cc)
+  if not agxcc_compile_bytes allSpvBuf sz
+    ret irall_fail 40
+  end
+  if or ne agxcc_get_err AGXCC_ERR_NONE eq agxcc_get_insns 0
+    ret irall_fail 41
+  end
+  if or ne agxcc_get_ir_meta SPVIR_META_VERSION get meta SPVIR_META_VERSION ne agxcc_get_ir_meta SPVIR_META_BOUND get meta SPVIR_META_BOUND
+    ret irall_fail 42
+  end
+  if or ne agxcc_get_ir_meta SPVIR_META_INSN_COUNT get meta SPVIR_META_INSN_COUNT ne agxcc_get_ir_meta SPVIR_META_LOCAL_X ulong agxcc_get_lx
+    ret irall_fail 43
+  end
+  if ne agxcc_get_ir_meta SPVIR_META_FN_COUNT 1
+    ret irall_fail 44
+  end
+
+  note =======================================================================
+  note NEGATIVE-CONTROL MUTANTS (7 fail-closed mutants across all 4 backends)
+  note =======================================================================
+
+  note Mutant 1: Corrupt SPIR-V magic (0xbadc0ffe)
+  m_magic = new uint 8 0
+  put m_magic 0 0xbadc0ffe
+  put m_magic 1 0x00010300
+  put m_magic 3 16
+  if ne spvir_validate_header m_magic 8 SPVIR_ERR_MAGIC
+    ret irall_fail 50
+  end
+  if or bwc_compile_u32 m_magic 8 ne bwc_get_err BWC_ERR_MAGIC
+    ret irall_fail 51
+  end
+  if or r3c_compile_u32 m_magic 8 ne r3c_get_err R3C_ERR_MAGIC
+    ret irall_fail 52
+  end
+  if or xec_compile_u32 m_magic 8 ne xec_get_err XEC_ERR_MAGIC
+    ret irall_fail 53
+  end
+  if or agxcc_compile_u32 m_magic 8 ne agxcc_get_err AGXCC_ERR_MAGIC
+    ret irall_fail 54
+  end
+
+  note Mutant 2: Truncated header (< 20 bytes / < 5 words)
+  if ne spvir_unpack_bytes allSpvBuf 16 words 4096 nw_out SPVIR_ERR_TRUNC
+    ret irall_fail 60
+  end
+  if or bwc_compile_bytes allSpvBuf 16 ne bwc_get_err BWC_ERR_SIZE
+    ret irall_fail 61
+  end
+  if or r3c_compile_bytes allSpvBuf 16 ne r3c_get_err R3C_ERR_SIZE
+    ret irall_fail 62
+  end
+  if or xec_compile_bytes allSpvBuf 16 ne xec_get_err XEC_ERR_SIZE
+    ret irall_fail 63
+  end
+  if or agxcc_compile_bytes allSpvBuf 16 ne agxcc_get_err AGXCC_ERR_SIZE
+    ret irall_fail 64
+  end
+
+  note Mutant 3: Zero word_count instruction
+  m_zwc = new uint 6 0
+  put m_zwc 0 SPVIR_MAGIC
+  put m_zwc 1 0x00010300
+  put m_zwc 3 16
+  put m_zwc 5 17
+  if ne spvir_decode_insn m_zwc 6 5 insn SPVIR_ERR_INSN_ZERO
+    ret irall_fail 70
+  end
+  if or bwc_compile_u32 m_zwc 6 ne bwc_get_err BWC_ERR_TRUNC
+    ret irall_fail 71
+  end
+  if or r3c_compile_u32 m_zwc 6 ne r3c_get_err R3C_ERR_TRUNC
+    ret irall_fail 72
+  end
+  if or xec_compile_u32 m_zwc 6 ne xec_get_err XEC_ERR_TRUNC
+    ret irall_fail 73
+  end
+  if or agxcc_compile_u32 m_zwc 6 ne agxcc_get_err AGXCC_ERR_TRUNC
+    ret irall_fail 74
+  end
+
+  note Mutant 4: OOB bound (bound == 0 and bound > 2048)
+  m_bnd = new uint 6 0
+  put m_bnd 0 SPVIR_MAGIC
+  put m_bnd 1 0x00010300
+  put m_bnd 3 0
+  put m_bnd 5 or shl uint 1 16 0
+  if ne spvir_validate_header m_bnd 6 SPVIR_ERR_BOUND
+    ret irall_fail 80
+  end
+  if or bwc_compile_u32 m_bnd 6 ne bwc_get_err BWC_ERR_BOUND
+    ret irall_fail 81
+  end
+  if or r3c_compile_u32 m_bnd 6 ne r3c_get_err R3C_ERR_BOUND
+    ret irall_fail 82
+  end
+  if or xec_compile_u32 m_bnd 6 ne xec_get_err XEC_ERR_BOUND
+    ret irall_fail 83
+  end
+  if or agxcc_compile_u32 m_bnd 6 ne agxcc_get_err AGXCC_ERR_BOUND
+    ret irall_fail 84
+  end
+  put m_bnd 3 4096
+  if or bwc_compile_u32 m_bnd 6 ne bwc_get_err BWC_ERR_BOUND
+    ret irall_fail 85
+  end
+  if or r3c_compile_u32 m_bnd 6 ne r3c_get_err R3C_ERR_BOUND
+    ret irall_fail 86
+  end
+  if or xec_compile_u32 m_bnd 6 ne xec_get_err XEC_ERR_BOUND
+    ret irall_fail 87
+  end
+  if or agxcc_compile_u32 m_bnd 6 ne agxcc_get_err AGXCC_ERR_BOUND
+    ret irall_fail 88
+  end
+
+  note Mutant 5: Ada-only custom OpExtInst (206) rejected by all 4 non-Ada backends
+  m_ada = new uint 16 0
+  put m_ada 0 SPVIR_MAGIC
+  put m_ada 1 0x00010300
+  put m_ada 3 32
+  put m_ada 5 or shl uint 5 16 SPVIR_OP_FUNCTION
+  put m_ada 6 2
+  put m_ada 7 4
+  put m_ada 8 0
+  put m_ada 9 3
+  put m_ada 10 or shl uint 5 16 SPVIR_OP_EXT_INST
+  put m_ada 11 6
+  put m_ada 12 10
+  put m_ada 13 1
+  put m_ada 14 206
+  put m_ada 15 or shl uint 1 16 253
+  if ne spvir_parse_module m_ada 16 meta SPVIR_OK
+    ret irall_fail 90
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_SM89 SPVIR_OK
+    ret irall_fail 91
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_SM120 SPVIR_ERR_INCOMPAT_ADA_EXT
+    ret irall_fail 92
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_RDNA3 SPVIR_ERR_INCOMPAT_ADA_EXT
+    ret irall_fail 93
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_XE2 SPVIR_ERR_INCOMPAT_ADA_EXT
+    ret irall_fail 94
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_AGX SPVIR_ERR_INCOMPAT_ADA_EXT
+    ret irall_fail 95
+  end
+  if or bwc_compile_u32 m_ada 16 ne bwc_get_err BWC_ERR_UNSUPPORTED
+    ret irall_fail 96
+  end
+  if or r3c_compile_u32 m_ada 16 ne r3c_get_err R3C_ERR_UNSUPPORTED
+    ret irall_fail 97
+  end
+  if or xec_compile_u32 m_ada 16 ne xec_get_err XEC_ERR_UNSUPPORTED
+    ret irall_fail 98
+  end
+  if or agxcc_compile_u32 m_ada 16 ne agxcc_get_err AGXCC_ERR_UNSUPPORTED
+    ret irall_fail 99
+  end
+
+  note Mutant 6: PhysicalStorageBuffer capability (5347) rejected on RDNA3/Xe2/AGX, permitted by SM120 IR compat
+  m_phys = new uint 13 0
+  put m_phys 0 SPVIR_MAGIC
+  put m_phys 1 0x00010300
+  put m_phys 3 32
+  put m_phys 5 or shl uint 2 16 SPVIR_OP_CAPABILITY
+  put m_phys 6 SPVIR_CAP_PHYS_STORAGE_BUF
+  put m_phys 7 or shl uint 5 16 SPVIR_OP_FUNCTION
+  put m_phys 8 2
+  put m_phys 9 4
+  put m_phys 10 0
+  put m_phys 11 3
+  put m_phys 12 or shl uint 1 16 253
+  if ne spvir_parse_module m_phys 13 meta SPVIR_OK
+    ret irall_fail 100
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_SM120 SPVIR_OK
+    ret irall_fail 101
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_RDNA3 SPVIR_ERR_INCOMPAT_PHYS_BUF
+    ret irall_fail 102
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_XE2 SPVIR_ERR_INCOMPAT_PHYS_BUF
+    ret irall_fail 103
+  end
+  if ne spvir_check_backend_compat meta SPVIR_BE_AGX SPVIR_ERR_INCOMPAT_PHYS_BUF
+    ret irall_fail 104
+  end
+  if or r3c_compile_u32 m_phys 13 ne r3c_get_err R3C_ERR_UNSUPPORTED
+    ret irall_fail 105
+  end
+  if or xec_compile_u32 m_phys 13 ne xec_get_err XEC_ERR_UNSUPPORTED
+    ret irall_fail 106
+  end
+  if or agxcc_compile_u32 m_phys 13 ne agxcc_get_err AGXCC_ERR_UNSUPPORTED
+    ret irall_fail 107
+  end
+
+  note Mutant 7: Invalid SPIR-V version (0x00020000) rejected across all 4 backends
+  m_ver = new uint 6 0
+  put m_ver 0 SPVIR_MAGIC
+  put m_ver 1 0x00020000
+  put m_ver 3 16
+  put m_ver 5 or shl uint 1 16 253
+  if ne spvir_validate_header m_ver 6 SPVIR_ERR_VERSION
+    ret irall_fail 110
+  end
+  if or bwc_compile_u32 m_ver 6 ne bwc_get_err BWC_ERR_UNSUPPORTED
+    ret irall_fail 111
+  end
+  if or r3c_compile_u32 m_ver 6 ne r3c_get_err R3C_ERR_VERSION
+    ret irall_fail 112
+  end
+  if or xec_compile_u32 m_ver 6 ne xec_get_err XEC_ERR_VERSION
+    ret irall_fail 113
+  end
+  if or agxcc_compile_u32 m_ver 6 ne agxcc_get_err AGXCC_ERR_VERSION
+    ret irall_fail 114
+  end
+
+  ign = write 1 t_irall_pass 0 len t_irall_pass
+  ret 0
+end

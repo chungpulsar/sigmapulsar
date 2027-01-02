@@ -95,6 +95,7 @@ global r3cNextVgpr     uint 1
 global r3cMaxVgpr      uint 1
 global r3cMaxSgpr      uint 1
 global r3cHasExit      uchar 1
+global r3cIrMeta       ulong 8
 
 global r3cTypeKind     uchar 2048
 global r3cTypeElem     uint 2048
@@ -147,6 +148,35 @@ end
 
 fn r3c_get_binding_count to uint
   ret get r3cBindCount 0
+end
+
+fn r3c_get_ir_meta idx ulong to ulong
+  if ge idx SPVIR_META_LEN
+    ret 0
+  end
+  ret get r3cIrMeta idx
+end
+
+fn r3c_map_spvir_err rc int to bool
+  if eq rc SPVIR_ERR_MAGIC
+    ret r3c_set_err R3C_ERR_MAGIC
+  end
+  if eq rc SPVIR_ERR_VERSION
+    ret r3c_set_err R3C_ERR_VERSION
+  end
+  if eq rc SPVIR_ERR_BOUND
+    ret r3c_set_err R3C_ERR_BOUND
+  end
+  if or eq rc SPVIR_ERR_INSN_ZERO eq rc SPVIR_ERR_INSN_EOF
+    ret r3c_set_err R3C_ERR_TRUNC
+  end
+  if or eq rc SPVIR_ERR_INCOMPAT_ADA_EXT eq rc SPVIR_ERR_INCOMPAT_PHYS_BUF
+    ret r3c_set_err R3C_ERR_UNSUPPORTED
+  end
+  if eq rc SPVIR_ERR_TRUNC
+    ret r3c_set_err R3C_ERR_SIZE
+  end
+  ret r3c_set_err R3C_ERR_UNSUPPORTED
 end
 
 fn r3c_get_vgprs to uint
@@ -249,6 +279,9 @@ fn r3c_reset to void
   put r3cHasExit 0 0
   put r3cLblCnt 0 0
   put r3cFixCnt 0 0
+  for z ulong SPVIR_META_LEN bound 8
+    put r3cIrMeta z 0
+  end
   for i ulong R3C_MAX_IDS bound 2048
     put r3cTypeKind i 0
     put r3cTypeElem i 0
@@ -1128,33 +1161,45 @@ fn r3c_exec_inst pos ulong wc uint op uint to bool
   ret r3c_exec_alu op pos wc
 end
 
-fn r3c_compile_loaded nw ulong to bool
-  if lt nw 5
+fn r3c_compile_words words view uint * nw ulong to bool
+  if or lt nw 5 or gt nw R3C_MAX_WORDS lt len words nw
     ret r3c_set_err R3C_ERR_SIZE
   end
-  if ne get r3cW 0 R3C_SPV_MAGIC
-    ret r3c_set_err R3C_ERR_MAGIC
+  meta = new ulong 8 0
+  insn = new uint 2 0
+  irc = spvir_parse_module words nw meta
+  if ne irc SPVIR_OK
+    ret r3c_map_spvir_err irc
   end
-  ver = get r3cW 1
-  vmaj = and shr ver 16 0xff
-  vmin = and shr ver 8 0xff
-  if or ne and ver 0xff0000ff 0 or ne vmaj 1 gt vmin 6
-    ret r3c_set_err R3C_ERR_VERSION
+  for z ulong SPVIR_META_LEN bound 8
+    put r3cIrMeta z get meta z
   end
-  bnd = get r3cW 3
-  if or eq bnd 0 gt ulong bnd R3C_MAX_IDS
+  if or spvir_has_flag meta SPVIR_FLAG_ADA_EXT spvir_has_flag meta SPVIR_FLAG_PHYS_STORAGE
+    ret r3c_set_err R3C_ERR_UNSUPPORTED
+  end
+  if gt get meta SPVIR_META_FN_COUNT 0
+    crc = spvir_check_backend_compat meta SPVIR_BE_RDNA3
+    if ne crc SPVIR_OK
+      ret r3c_map_spvir_err crc
+    end
+  end
+  bnd_u = get meta SPVIR_META_BOUND
+  if or eq bnd_u 0 gt bnd_u R3C_MAX_IDS
     ret r3c_set_err R3C_ERR_BOUND
   end
-  put r3cBound 0 bnd
+  for i ulong nw bound 16384
+    put r3cW i get words i
+  end
+  put r3cBound 0 uint bnd_u
   put r3cNW 0 nw
   pos = ulong 5
   while lt pos nw bound 16384
-    hdr = get r3cW pos
-    wc = shr hdr 16
-    op = and hdr 65535
-    if or eq wc 0 gt add pos ulong wc nw
-      ret r3c_set_err R3C_ERR_TRUNC
+    drc = spvir_decode_insn words nw pos insn
+    if ne drc SPVIR_OK
+      ret r3c_map_spvir_err drc
     end
+    wc = get insn 0
+    op = get insn 1
     if not r3c_exec_inst pos wc op
       ret false
     end
@@ -1179,33 +1224,18 @@ end
 
 fn r3c_compile_bytes spv view uchar * nbytes ulong to bool
   r3c_reset
-  if or eq nbytes 0 or lt nbytes 20 ne and nbytes 3 0
-    ret r3c_set_err R3C_ERR_SIZE
+  wbuf = new uint 16384 0
+  nw_out = new ulong 1 0
+  urc = spvir_unpack_bytes spv nbytes wbuf R3C_MAX_WORDS nw_out
+  if ne urc SPVIR_OK
+    ret r3c_map_spvir_err urc
   end
-  nw = div nbytes 4
-  if gt nw R3C_MAX_WORDS
-    ret r3c_set_err R3C_ERR_SIZE
-  end
-  for i ulong nw bound 16384
-    bo = mul i 4
-    w0 = uint get spv bo
-    w1 = shl uint get spv add bo 1 8
-    w2 = shl uint get spv add bo 2 16
-    w3 = shl uint get spv add bo 3 24
-    put r3cW i or or w0 w1 or w2 w3
-  end
-  ret r3c_compile_loaded nw
+  ret r3c_compile_words wbuf get nw_out 0
 end
 
 fn r3c_compile_u32 words view uint * nw ulong to bool
   r3c_reset
-  if or lt nw 5 gt nw R3C_MAX_WORDS
-    ret r3c_set_err R3C_ERR_SIZE
-  end
-  for i ulong nw bound 16384
-    put r3cW i get words i
-  end
-  ret r3c_compile_loaded nw
+  ret r3c_compile_words words nw
 end
 
 fn r3c_fill_aql pkt edit uint * kernel_obj ulong kernarg_addr ulong gx uint gy uint gz uint to bool

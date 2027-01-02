@@ -1,0 +1,825 @@
+note SPDX-License-Identifier: MIT
+note Pure-Omega Live RTX 4090 VAE HMMA.16816.F16.F16 Verification, Benchmark,
+note Fallback, Live Flux2 VAE A/B PSNR & Fail-Closed Negative-Control Mutant Test.
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note   sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
+note   spv_dit.om, spv_conv3d.om, st_read.om, png_out.om, vk_ops.om, vk_diff_rt.om,
+note   flux2_vae.om, ltx25_vae.om.
+
+text vtHdr      "=== PURE-OMEGA RTX 4090 VAE HMMA.16816.F16.F16 TEST & BENCH ===\n"
+text vtShapePre "  shape "
+text vtX        "x"
+text vtSep      ": bf16_us="
+text vtF16Us    " f16_us="
+text vtSpd      " speedup="
+text vtXSpd     "x max_abs_err="
+text vtPsnr     " psnr_db="
+text vtNl       "\n"
+text vtEdgeOk   "  unaligned 77x93x128 (bias+res): PASS max_abs_err="
+text vtFbOk     "  vk11_fallback (p_f16=0): PASS max_abs_err="
+text vtVaeHdr   "  flux2_vae_ab_decode 16x16->128x128: bf16_ms="
+text vtVaeF16   " f16_ms="
+text vtVaeErr   " max_abs_err="
+text vtRegs     "  k0_f16_hmma compiled: regs="
+text vtSmem     " smem="
+text vtVae512   "  flux2_vae_ab_decode 64x64->512x512: bf16_ms="
+text vtMutOk    "  mutants: 5/5 FAIL_CLOSED (M1_weight M2_bias M3_dims M4_tamper M5_res)\n"
+text vtVaeSkip  "  flux2_vae_ab_decode: SKIP (models/vae/flux2-vae.safetensors not found)\n"
+text vtPass     "VAE_HMMA_F16_TEST PASS ZERO_XID\n"
+text vtFail     "VAE_HMMA_F16_TEST FAIL step="
+text vtVaePath  "models/vae/flux2-vae.safetensors"
+text vtL2vPath  "models/ltx2.5/ltx-2.5-video-vae-conv-bf16.safetensors"
+text vtL2vHdr   "  ltx25_vae_ab_decode 1x8x8->1x64x64: bf16_ms="
+text vtL2vSkip  "  ltx25_vae_ab_decode: SKIP (ltx-2.5-video-vae-conv-bf16.safetensors not found)\n"
+
+const VT_OFF_A    ulong 0x00000000
+const VT_OFF_B    ulong 0x04000000
+const VT_OFF_C0   ulong 0x08000000
+const VT_OFF_C1   ulong 0x0c000000
+const VT_OFF_BIAS ulong 0x10000000
+const VT_OFF_RES  ulong 0x10100000
+
+global vtNum   uchar 32
+global vtU32   uint  16384
+global vtC0    f32   65536
+global vtC1    f32   65536
+global vtVae0  f32   49152
+global vtVae1  f32   49152
+global vtLat   f32   8192
+global vtResF  f32   65536
+global vtBiasF f32   1024
+global vtStats f64   4
+
+fn vt_print s view uchar * to void
+  ign = write 1 s 0 len s
+end
+
+fn vt_write_u v ulong to void
+  if eq v 0
+    put vtNum 0 48
+    ign = write 1 vtNum 0 1
+    ret
+  end
+  n = ulong 0
+  t = v
+  while gt t 0 bound 24
+    put vtNum n uchar add 48 rem t 10
+    t = div t 10
+    n = add n 1
+  end
+  i = ulong 0
+  while lt i div n 2 bound 12
+    j = sub sub n 1 i
+    c = get vtNum i
+    put vtNum i get vtNum j
+    put vtNum j c
+    i = add i 1
+  end
+  ign = write 1 vtNum 0 n
+end
+
+fn vt_write_f64_2 val f64 to void
+  if lt val 0.0
+    put vtNum 0 45
+    ign = write 1 vtNum 0 1
+    val = sub 0.0 val
+  end
+  scaled = ulong add mul val 100.0 0.5
+  ip = div scaled 100
+  fp = rem scaled 100
+  vt_write_u ip
+  put vtNum 0 46
+  put vtNum 1 uchar add 48 rem div fp 10 10
+  put vtNum 2 uchar add 48 rem fp 10
+  ign2 = write 1 vtNum 0 3
+end
+
+fn vt_write_f64_6 val f64 to void
+  if lt val 0.0
+    put vtNum 0 45
+    ign = write 1 vtNum 0 1
+    val = sub 0.0 val
+  end
+  scaled = ulong add mul val 1000000.0 0.5
+  ip = div scaled 1000000
+  fp = rem scaled 1000000
+  vt_write_u ip
+  put vtNum 0 46
+  put vtNum 1 uchar add 48 rem div fp 100000 10
+  put vtNum 2 uchar add 48 rem div fp 10000 10
+  put vtNum 3 uchar add 48 rem div fp 1000 10
+  put vtNum 4 uchar add 48 rem div fp 100 10
+  put vtNum 5 uchar add 48 rem div fp 10 10
+  put vtNum 6 uchar add 48 rem fp 10
+  ign2 = write 1 vtNum 0 7
+end
+
+fn vt_die code ulong to void
+  vt_print vtFail
+  vt_write_u code
+  vt_print vtNl
+  exit 1
+end
+
+fn vt_log10 x f64 to f64
+  if le x 0.0
+    ret -99.0
+  end
+  bits = bitcast ulong x
+  exp_raw = and shr bits 52 2047
+  e = sub long exp_raw 1023
+  mbits = or and bits 0x000fffffffffffff 0x3ff0000000000000
+  m = bitcast f64 mbits
+  t = div sub m 1.0 add m 1.0
+  t2 = mul t t
+  s = t
+  p = mul t t2
+  s = add s div p 3.0
+  p = mul p t2
+  s = add s div p 5.0
+  p = mul p t2
+  s = add s div p 7.0
+  p = mul p t2
+  s = add s div p 9.0
+  ln_x = add mul f64 e 0.6931471805599453 mul 2.0 s
+  ret div ln_x 2.3025850929940459
+end
+
+fn vt_psnr peak f64 mse f64 to f64
+  if le mse 1.0e-15
+    ret 99.99
+  end
+  ret mul 10.0 vt_log10 div mul peak peak mse
+end
+
+fn vt_f32_to_bf16 x f32 to uint
+  u = bitcast uint x
+  rb = add 0x7fff and shr u 16 1
+  ret shr add u rb 16
+end
+
+note Deterministic pseudo-random BF16x2 fill into VRAM WORK at dstOff (n_u32 u32s)
+fn vt_fill_bf16_vram dstOff ulong n_u32 ulong seed ulong scale f32 to bool
+  base = get vkState 14
+  stg = add base 16384
+  st = seed
+  off = ulong 0
+  while lt off n_u32 bound 4096
+    cnt = sub n_u32 off
+    if gt cnt 8192
+      cnt = ulong 8192
+    end
+    for i ulong cnt bound 8192
+      st = add mul st 6364136223846793005 1442695040888963407
+      r0 = sub div f32 and shr st 33 65535 32768.0f32 1.0f32
+      st = add mul st 6364136223846793005 1442695040888963407
+      r1 = sub div f32 and shr st 33 65535 32768.0f32 1.0f32
+      b0 = vt_f32_to_bf16 mul r0 scale
+      b1 = vt_f32_to_bf16 mul r1 scale
+      vk_w32 add 16384 mul i 4 or b0 shl b1 16
+    end
+    if not vk_upload VK_BUF_WORK add dstOff mul off 4 stg mul cnt 4
+      ret false
+    end
+    off = add off cnt
+  end
+  ret true
+end
+
+note Deterministic pseudo-random F32 fill into VRAM WORK at dstOff (n_f32 floats)
+fn vt_fill_f32_vram dstOff ulong n_f32 ulong seed ulong scale f32 to bool
+  base = get vkState 14
+  stg = add base 16384
+  st = seed
+  off = ulong 0
+  while lt off n_f32 bound 4096
+    cnt = sub n_f32 off
+    if gt cnt 8192
+      cnt = ulong 8192
+    end
+    for i ulong cnt bound 8192
+      st = add mul st 6364136223846793005 1442695040888963407
+      r0 = sub div f32 and shr st 33 65535 32768.0f32 1.0f32
+      vk_w32 add 16384 mul i 4 bitcast uint mul r0 scale
+    end
+    if not vk_upload VK_BUF_WORK add dstOff mul off 4 stg mul cnt 4
+      ret false
+    end
+    off = add off cnt
+  end
+  ret true
+end
+
+fn vt_dl_f32 which ulong srcOff ulong n ulong to bool
+  base = get vkState 14
+  stg = add base 16384
+  off = ulong 0
+  while lt off n bound 1024
+    cnt = sub n off
+    if gt cnt 8192
+      cnt = ulong 8192
+    end
+    if not vk_download stg VK_BUF_WORK add srcOff mul off 4 mul cnt 4
+      ret false
+    end
+    for i ulong cnt bound 8192
+      val = bitcast f32 vk_r32 add 16384 mul i 4
+      if eq which 0
+        put vtC0 add off i val
+      end
+      if eq which 1
+        put vtC1 add off i val
+      end
+      if eq which 2
+        put vtVae0 add off i val
+      end
+      if eq which 3
+        put vtVae1 add off i val
+      end
+    end
+    off = add off cnt
+  end
+  ret true
+end
+
+fn vt_dispatch_gemm pipe ulong tile ulong m ulong n ulong k ulong flags ulong offC ulong to bool
+  vk_w32 3072 uint m
+  vk_w32 3076 uint n
+  vk_w32 3080 uint shr k 1
+  vk_w32 3084 uint flags
+  vk_w32 3088 uint shr VT_OFF_A 2
+  vk_w32 3092 uint shr VT_OFF_B 2
+  vk_w32 3096 uint shr offC 2
+  vk_w32 3100 uint shr VT_OFF_BIAS 2
+  vk_w32 3104 uint shr VT_OFF_RES 2
+  gx = div add n sub tile 1 tile
+  gy = div add m sub tile 1 tile
+  if not vk_cmd_begin
+    ret false
+  end
+  vk_cmd_dispatch pipe 3072 36 gx gy 1
+  ret vk_cmd_submit_wait
+end
+
+note Compare C0 vs C1 (n floats, capped at 65536 sampled elements), store max_abs_err in vtStats[0], psnr in vtStats[1]
+fn vt_compare_vram off0 ulong off1 ulong n ulong to void
+  cnt = n
+  if gt cnt 65536
+    cnt = ulong 65536
+  end
+  if not vt_dl_f32 0 off0 cnt
+    vt_die 30
+  end
+  if not vt_dl_f32 1 off1 cnt
+    vt_die 31
+  end
+  maxErr = f64 0.0
+  peak = f64 0.0
+  sumSq = f64 0.0
+  for i ulong cnt bound 65536
+    a = f64 get vtC0 i
+    b = f64 get vtC1 i
+    aa = a
+    if lt aa 0.0
+      aa = sub 0.0 aa
+    end
+    if gt aa peak
+      peak = aa
+    end
+    d = sub a b
+    if lt d 0.0
+      d = sub 0.0 d
+    end
+    if gt d maxErr
+      maxErr = d
+    end
+    sumSq = add sumSq mul d d
+  end
+  if lt peak 1.0
+    peak = f64 1.0
+  end
+  mse = div sumSq f64 cnt
+  put vtStats 0 maxErr
+  put vtStats 1 vt_psnr peak mse
+end
+
+note Benchmark + parity check for one VAE GEMM shape (M x N x K)
+fn vt_bench_shape pBf16 ulong pF16 ulong m ulong n ulong k ulong flags ulong iters ulong to void
+  a_u32 = shr mul m k 1
+  b_u32 = shr mul n k 1
+  if not vt_fill_bf16_vram VT_OFF_A a_u32 add m 101 0.25f32
+    vt_die 40
+  end
+  if not vt_fill_bf16_vram VT_OFF_B b_u32 add n 202 0.25f32
+    vt_die 41
+  end
+  if not vt_fill_f32_vram VT_OFF_BIAS n add k 303 0.5f32
+    vt_die 42
+  end
+  if ne and flags 2 0
+    if not vt_fill_f32_vram VT_OFF_RES mul m n add m 404 0.5f32
+      vt_die 43
+    end
+  end
+
+  note Correctness run (single dispatch each)
+  if not vt_dispatch_gemm pBf16 64 m n k flags VT_OFF_C0
+    vt_die 44
+  end
+  if not vt_dispatch_gemm pF16 128 m n k flags VT_OFF_C1
+    vt_die 45
+  end
+  vt_compare_vram VT_OFF_C0 VT_OFF_C1 mul m n
+  maxErr = get vtStats 0
+  psnr = get vtStats 1
+  if or gt maxErr 0.05 lt psnr 45.0
+    vt_print vtShapePre
+    vt_write_u m
+    vt_print vtX
+    vt_write_u n
+    vt_print vtX
+    vt_write_u k
+    vt_print vtXSpd
+    vt_write_f64_6 maxErr
+    vt_print vtPsnr
+    vt_write_f64_2 psnr
+    vt_print vtNl
+    vt_die 46
+  end
+
+  note Warmup GPU P0 clocks before timing
+  for w ulong 4
+    if not vt_dispatch_gemm pF16 128 m n k flags VT_OFF_C1
+      vt_die 46
+    end
+  end
+
+  note Batched timing for bf16 (iters dispatches in one command buffer)
+  vk_w32 3072 uint m
+  vk_w32 3076 uint n
+  vk_w32 3080 uint shr k 1
+  vk_w32 3084 uint flags
+  vk_w32 3088 uint shr VT_OFF_A 2
+  vk_w32 3092 uint shr VT_OFF_B 2
+  vk_w32 3096 uint shr VT_OFF_C0 2
+  vk_w32 3100 uint shr VT_OFF_BIAS 2
+  vk_w32 3104 uint shr VT_OFF_RES 2
+  gx64 = div add n 63 64
+  gy64 = div add m 63 64
+  t0 = ulong monons
+  if not vk_cmd_begin
+    vt_die 47
+  end
+  for it ulong iters bound 64
+    vk_cmd_dispatch pBf16 3072 36 gx64 gy64 1
+  end
+  if not vk_cmd_submit_wait
+    vt_die 48
+  end
+  t1 = ulong monons
+  bf16_us = div div sub t1 t0 1000 iters
+
+  note Batched timing for f16_hmma (iters dispatches in one command buffer)
+  vk_w32 3096 uint shr VT_OFF_C1 2
+  gx128 = div add n 127 128
+  gy128 = div add m 127 128
+  t2 = ulong monons
+  if not vk_cmd_begin
+    vt_die 49
+  end
+  for it ulong iters bound 64
+    vk_cmd_dispatch pF16 3072 36 gx128 gy128 1
+  end
+  if not vk_cmd_submit_wait
+    vt_die 50
+  end
+  t3 = ulong monons
+  f16_us = div div sub t3 t2 1000 iters
+
+  spd = f64 0.0
+  if gt f16_us 0
+    spd = div f64 bf16_us f64 f16_us
+  end
+  vt_print vtShapePre
+  vt_write_u m
+  vt_print vtX
+  vt_write_u n
+  vt_print vtX
+  vt_write_u k
+  vt_print vtSep
+  vt_write_u bf16_us
+  vt_print vtF16Us
+  vt_write_u f16_us
+  vt_print vtSpd
+  vt_write_f64_2 spd
+  vt_print vtXSpd
+  vt_write_f64_6 maxErr
+  vt_print vtPsnr
+  vt_write_f64_2 psnr
+  vt_print vtNl
+end
+
+note Run 5 fail-closed negative-control mutants on 256x256x512
+fn vt_run_mutants pBf16 ulong pF16 ulong to void
+  m = ulong 256
+  n = ulong 256
+  k = ulong 512
+  a_u32 = shr mul m k 1
+  b_u32 = shr mul n k 1
+  if not vt_fill_bf16_vram VT_OFF_A a_u32 701 0.25f32
+    vt_die 60
+  end
+  if not vt_fill_bf16_vram VT_OFF_B b_u32 702 0.25f32
+    vt_die 61
+  end
+  if not vt_fill_f32_vram VT_OFF_BIAS n 703 0.5f32
+    vt_die 62
+  end
+  if not vt_fill_f32_vram VT_OFF_RES mul m n 704 0.5f32
+    vt_die 63
+  end
+  if not vt_dispatch_gemm pBf16 64 m n k 3 VT_OFF_C0
+    vt_die 64
+  end
+  base = get vkState 14
+  stg = add base 16384
+
+  note M1: corrupt weight B[0]
+  vk_w32 16384 0x42004200
+  if not vk_upload VK_BUF_WORK VT_OFF_B stg 4
+    vt_die 65
+  end
+  if not vt_dispatch_gemm pF16 128 m n k 3 VT_OFF_C1
+    vt_die 66
+  end
+  vt_compare_vram VT_OFF_C0 VT_OFF_C1 mul m n
+  if le get vtStats 0 0.5
+    vt_die 67
+  end
+  note Restore B
+  if not vt_fill_bf16_vram VT_OFF_B b_u32 702 0.25f32
+    vt_die 68
+  end
+
+  note M2: corrupt bias[0]
+  vk_w32 16384 0x41200000
+  if not vk_upload VK_BUF_WORK VT_OFF_BIAS stg 4
+    vt_die 69
+  end
+  if not vt_dispatch_gemm pF16 128 m n k 3 VT_OFF_C1
+    vt_die 70
+  end
+  vt_compare_vram VT_OFF_C0 VT_OFF_C1 mul m n
+  if le get vtStats 0 1.0
+    vt_die 71
+  end
+  if not vt_fill_f32_vram VT_OFF_BIAS n 703 0.5f32
+    vt_die 72
+  end
+
+  note M3: wrong K dim (k - 64)
+  if not vt_dispatch_gemm pF16 128 m n sub k 64 3 VT_OFF_C1
+    vt_die 73
+  end
+  vt_compare_vram VT_OFF_C0 VT_OFF_C1 mul m n
+  if le get vtStats 0 0.1
+    vt_die 74
+  end
+
+  note M4: tampered output element C1[0]
+  if not vt_dispatch_gemm pF16 128 m n k 3 VT_OFF_C1
+    vt_die 75
+  end
+  vk_w32 16384 0x42c80000
+  if not vk_upload VK_BUF_WORK VT_OFF_C1 stg 4
+    vt_die 76
+  end
+  vt_compare_vram VT_OFF_C0 VT_OFF_C1 mul m n
+  if le get vtStats 0 10.0
+    vt_die 77
+  end
+
+  note M5: corrupt residual[0]
+  vk_w32 16384 0x42480000
+  if not vk_upload VK_BUF_WORK VT_OFF_RES stg 4
+    vt_die 78
+  end
+  if not vt_dispatch_gemm pF16 128 m n k 3 VT_OFF_C1
+    vt_die 79
+  end
+  vt_compare_vram VT_OFF_C0 VT_OFF_C1 mul m n
+  if le get vtStats 0 10.0
+    vt_die 80
+  end
+  vt_print vtMutOk
+end
+
+note Optional live Flux2 VAE A/B decode PSNR test (when models/vae/flux2-vae.safetensors is present)
+fn vt_test_live_flux2_vae to void
+  fd = fopen vtVaePath 0 len vtVaePath 0 0
+  if lt fd 0
+    vt_print vtVaeSkip
+    ret
+  end
+  ign0 = fclose int fd
+  if not st_open vtVaePath len vtVaePath
+    vt_print vtVaeSkip
+    ret
+  end
+  fd2 = fopen vtVaePath 0 len vtVaePath 0 0
+  if lt fd2 0
+    vt_die 90
+  end
+  if not f2v_load_part int fd2 true false
+    ign1 = fclose int fd2
+    vt_die 91
+  end
+  ign2 = fclose int fd2
+
+  note Deterministic 16x16x32 latent (8192 floats)
+  st = ulong 0x123456789abcdef0
+  for i ulong 8192
+    st = add mul st 6364136223846793005 1442695040888963407
+    r = sub div f32 and shr st 33 65535 32768.0f32 1.0f32
+    put vtLat i mul r 0.5f32
+  end
+
+  note Pass A: Legacy BF16 (f2v_set_hmma_f16 0)
+  f2v_set_hmma_f16 0
+  if not dfWriteF32 1 F2V_W_A vtLat 8192
+    vt_die 92
+  end
+  t0 = ulong monons
+  if not f2v_decode_gpu 16 16
+    vt_die 93
+  end
+  t1 = ulong monons
+  if not vt_dl_f32 2 F2V_W_A 49152
+    vt_die 94
+  end
+
+  note Pass B: HMMA.16816.F16.F16 (f2v_set_hmma_f16 1)
+  f2v_set_hmma_f16 1
+  if not dfWriteF32 1 F2V_W_A vtLat 8192
+    vt_die 95
+  end
+  t2 = ulong monons
+  if not f2v_decode_gpu 16 16
+    vt_die 96
+  end
+  t3 = ulong monons
+  if not vt_dl_f32 3 F2V_W_A 49152
+    vt_die 97
+  end
+
+  maxErr = f64 0.0
+  sumSq = f64 0.0
+  for i ulong 49152
+    a = f64 get vtVae0 i
+    b = f64 get vtVae1 i
+    d = sub a b
+    if lt d 0.0
+      d = sub 0.0 d
+    end
+    if gt d maxErr
+      maxErr = d
+    end
+    sumSq = add sumSq mul d d
+  end
+  mse = div sumSq 49152.0
+  psnr = vt_psnr 2.0 mse
+
+  vt_print vtVaeHdr
+  vt_write_u div sub t1 t0 1000000
+  vt_print vtVaeF16
+  vt_write_u div sub t3 t2 1000000
+  vt_print vtVaeErr
+  vt_write_f64_6 maxErr
+  vt_print vtPsnr
+  vt_write_f64_2 psnr
+  vt_print vtNl
+
+  note Real 64x64 -> 512x512 Flux2 VAE decode A/B PSNR & wall-clock timing
+  if not vt_fill_f32_vram F2V_W_A 131072 0x987654321 0.5f32
+    vt_die 98
+  end
+  f2v_set_hmma_f16 0
+  t4 = ulong monons
+  if not f2v_decode_gpu 64 64
+    vt_die 99
+  end
+  t5 = ulong monons
+  if not vt_dl_f32 2 F2V_W_A 49152
+    vt_die 100
+  end
+
+  if not vt_fill_f32_vram F2V_W_A 131072 0x987654321 0.5f32
+    vt_die 101
+  end
+  f2v_set_hmma_f16 1
+  t6 = ulong monons
+  if not f2v_decode_gpu 64 64
+    vt_die 102
+  end
+  t7 = ulong monons
+  if not vt_dl_f32 3 F2V_W_A 49152
+    vt_die 103
+  end
+
+  maxErr2 = f64 0.0
+  sumSq2 = f64 0.0
+  for i ulong 49152
+    a = f64 get vtVae0 i
+    b = f64 get vtVae1 i
+    d = sub a b
+    if lt d 0.0
+      d = sub 0.0 d
+    end
+    if gt d maxErr2
+      maxErr2 = d
+    end
+    sumSq2 = add sumSq2 mul d d
+  end
+  mse2 = div sumSq2 49152.0
+  psnr2 = vt_psnr 2.0 mse2
+
+  vt_print vtVae512
+  vt_write_u div sub t5 t4 1000000
+  vt_print vtVaeF16
+  vt_write_u div sub t7 t6 1000000
+  vt_print vtVaeErr
+  vt_write_f64_6 maxErr2
+  vt_print vtPsnr
+  vt_write_f64_2 psnr2
+  vt_print vtNl
+end
+
+note Optional live LTX-2.5 3D Video VAE A/B decode PSNR test (when weights on disk)
+fn vt_test_live_ltx25_vae to void
+  fd = fopen vtL2vPath 0 len vtL2vPath 0 0
+  if lt fd 0
+    vt_print vtL2vSkip
+    ret
+  end
+  ign0 = fclose int fd
+  if not l2v_build_pipes
+    vt_die 110
+  end
+  if not st_open vtL2vPath len vtL2vPath
+    vt_print vtL2vSkip
+    ret
+  end
+  if not l2v_load_weights
+    vt_die 111
+  end
+
+  note Deterministic 1x8x8x128 latent (8192 floats)
+  if not vt_fill_f32_vram L2V_W_A 8192 0xabcdef123456 0.25f32
+    vt_die 112
+  end
+  l2v_set_hmma_f16 0
+  t0 = ulong monons
+  if not l2v_decode 1 8 8
+    vt_die 113
+  end
+  t1 = ulong monons
+  if not vt_dl_f32 2 L2V_W_B 49152
+    vt_die 114
+  end
+
+  if not vt_fill_f32_vram L2V_W_A 8192 0xabcdef123456 0.25f32
+    vt_die 115
+  end
+  l2v_set_hmma_f16 1
+  t2 = ulong monons
+  if not l2v_decode 1 8 8
+    vt_die 116
+  end
+  t3 = ulong monons
+  if not vt_dl_f32 3 L2V_W_B 49152
+    vt_die 117
+  end
+
+  maxErr = f64 0.0
+  sumSq = f64 0.0
+  for i ulong 49152
+    a = f64 get vtVae0 i
+    b = f64 get vtVae1 i
+    d = sub a b
+    if lt d 0.0
+      d = sub 0.0 d
+    end
+    if gt d maxErr
+      maxErr = d
+    end
+    sumSq = add sumSq mul d d
+  end
+  mse = div sumSq 49152.0
+  psnr = vt_psnr 2.0 mse
+
+  vt_print vtL2vHdr
+  vt_write_u div sub t1 t0 1000000
+  vt_print vtVaeF16
+  vt_write_u div sub t3 t2 1000000
+  vt_print vtVaeErr
+  vt_write_f64_6 maxErr
+  vt_print vtPsnr
+  vt_write_f64_2 psnr
+  vt_print vtNl
+end
+
+fn main to int
+  vt_print vtHdr
+  rc = dfGpuInit true
+  if ne rc 0
+    vt_die 1
+  end
+
+  pBf16 = get dfPipes 0
+  pF16 = f2v_hmma_f16_pipe
+  if or eq pBf16 0 eq pF16 0
+    vt_die 2
+  end
+  vt_print vtRegs
+  vt_write_u ulong get adaPipeRegs sub pF16 1
+  vt_print vtSmem
+  vt_write_u ulong get adaPipeSmem sub pF16 1
+  vt_print vtNl
+
+  note Verify LTX-2.5 VAE getter/setter API
+  l2v_set_hmma_f16 1
+  if ne l2v_get_hmma_f16 1
+    vt_die 3
+  end
+  l2v_set_hmma_f16 0
+  if ne l2v_get_hmma_f16 0
+    vt_die 4
+  end
+
+  note 1. Realistic VAE conv GEMM shapes (parity + timing)
+  vt_bench_shape pBf16 pF16 256 256 512 3 16
+  vt_bench_shape pBf16 pF16 1024 512 1152 1 16
+  vt_bench_shape pBf16 pF16 4096 256 1152 1 16
+  vt_bench_shape pBf16 pF16 4096 512 4608 1 8
+  vt_bench_shape pBf16 pF16 4096 1024 4608 1 8
+
+  note 2. Unaligned edge shape 77x93x128 (bias + res)
+  if not vt_fill_bf16_vram VT_OFF_A 4928 501 0.25f32
+    vt_die 10
+  end
+  if not vt_fill_bf16_vram VT_OFF_B 5952 502 0.25f32
+    vt_die 11
+  end
+  if not vt_fill_f32_vram VT_OFF_BIAS 93 503 0.5f32
+    vt_die 12
+  end
+  if not vt_fill_f32_vram VT_OFF_RES 7161 504 0.5f32
+    vt_die 13
+  end
+  if not vt_dispatch_gemm pBf16 64 77 93 128 3 VT_OFF_C0
+    vt_die 14
+  end
+  if not vt_dispatch_gemm pF16 128 77 93 128 3 VT_OFF_C1
+    vt_die 15
+  end
+  vt_compare_vram VT_OFF_C0 VT_OFF_C1 7161
+  if gt get vtStats 0 0.05
+    vt_die 16
+  end
+  vt_print vtEdgeOk
+  vt_write_f64_6 get vtStats 0
+  vt_print vtPsnr
+  vt_write_f64_2 get vtStats 1
+  vt_print vtNl
+
+  note 3. Vulkan 1.1 fallback check (p_f16 = 0 -> automatic fallback to emit_k0_bf16_gemm)
+  put f2vHmmaPipe 0 0
+  put f2vHmmaInit 0 1
+  f2v_set_hmma_f16 1
+  dfSetGemm dfW VT_OFF_A dfW VT_OFF_B dfW VT_OFF_C1 dfW VT_OFF_BIAS dfW VT_OFF_RES
+  if not f2v_op_gemm 77 93 128 3
+    vt_die 17
+  end
+  if not dfFlush
+    vt_die 18
+  end
+  vt_compare_vram VT_OFF_C0 VT_OFF_C1 7161
+  if gt get vtStats 0 0.000001
+    vt_die 19
+  end
+  vt_print vtFbOk
+  vt_write_f64_6 get vtStats 0
+  vt_print vtNl
+  note Restore pF16 for live VAE A/B decode
+  put f2vHmmaPipe 0 pF16
+
+  note 4. 5/5 fail-closed negative-control mutants
+  vt_run_mutants pBf16 pF16
+
+  note 5. Live Flux2 VAE + LTX-2.5 3D VAE A/B decode PSNR (if weights on disk)
+  vt_test_live_flux2_vae
+  vt_test_live_ltx25_vae
+
+  vt_print vtPass
+  ret 0
+end

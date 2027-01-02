@@ -121,6 +121,519 @@ end
 ret 0
 end
 
+note =========================================================================
+note Double-Buffered Async Stream-DMA Ping-Pong Slot Scheduler & Fence/Epoch
+note   Compatible with both direct sm_89 (nvrm_ctx.om + qmd_v3.om) and
+note   Vulkan 1.1 (vk_rt_std.om) via shared gpu_abi.om + vk_ops.om primitives.
+note   Gated by OMEGAPULSAR_STREAM_DMA (0=serial, 1/unset=async overlap).
+note =========================================================================
+const LTX_SDMA_SLOTS        ulong 2
+const LTX_SDMA_SLOT_FREE    uint 0
+const LTX_SDMA_SLOT_COPYING uint 1
+const LTX_SDMA_SLOT_READY   uint 2
+const LTX_SDMA_SLOT_IN_USE  uint 3
+
+const LTX_SDMA_OK           int 0
+const LTX_SDMA_ERR_SLOT     int 1
+const LTX_SDMA_ERR_CHUNK    int 2
+const LTX_SDMA_ERR_ACTIVE   int 3
+const LTX_SDMA_ERR_UNREADY  int 4
+const LTX_SDMA_ERR_EPOCH    int 5
+const LTX_SDMA_ERR_RANGE    int 6
+const LTX_SDMA_ERR_OVERFLOW int 7
+
+const LTX_SDMA_MODE_UNSET   ulong 0
+const LTX_SDMA_MODE_OFF     ulong 1
+const LTX_SDMA_MODE_ON      ulong 2
+const LTX_SDMA_U64_MAX      ulong 18446744073709551615
+
+global ltxSdmaMode          ulong 1
+global ltxSdmaEnvBuf        uchar 64
+global ltxSdmaSlotState     uint 2
+global ltxSdmaSlotChunk     ulong 2
+global ltxSdmaSlotEpoch     ulong 2
+global ltxSdmaSlotSeq       uint 2
+global ltxSdmaEpochCtr      ulong 1
+global ltxSdmaOverlapCycles ulong 1
+global ltxSdmaSerialCycles  ulong 1
+global ltxSdmaStallCount    ulong 1
+global ltxSdmaBytesXfer     ulong 1
+global ltxSdmaLastErr       int 1
+global ltxSdmaCfg           ulong 8
+
+text ltxEnvStreamDma "OMEGAPULSAR_STREAM_DMA="
+
+fn ltx_scan_sdma_env to ulong
+ensures le result LTX_SDMA_MODE_ON
+kl = len ltxEnvStreamDma
+c = envcnt
+i = ulong 0
+while lt long i c bound 100000
+k = envread i ltxSdmaEnvBuf 0 63
+if gt k 0
+uk = ulong k
+if ge uk add kl 1
+m = true
+for j ulong kl bound 32
+if ne get ltxSdmaEnvBuf j get ltxEnvStreamDma j
+m = false
+break
+end
+end
+if m
+ch = get ltxSdmaEnvBuf kl
+if eq ch 48
+ret LTX_SDMA_MODE_OFF
+end
+ret LTX_SDMA_MODE_ON
+end
+end
+end
+i = add i 1
+end
+ret LTX_SDMA_MODE_ON
+end
+
+fn ltx_sdma_enabled to bool
+mode = get ltxSdmaMode 0
+if eq mode LTX_SDMA_MODE_UNSET
+mode = ltx_scan_sdma_env
+put ltxSdmaMode 0 mode
+end
+ret eq mode LTX_SDMA_MODE_ON
+end
+
+fn ltx_set_sdma_mode en ulong to void
+if eq en 0
+put ltxSdmaMode 0 LTX_SDMA_MODE_OFF
+else
+put ltxSdmaMode 0 LTX_SDMA_MODE_ON
+end
+end
+
+fn ltx_sdma_reset to void
+put ltxSdmaSlotState 0 LTX_SDMA_SLOT_FREE
+put ltxSdmaSlotState 1 LTX_SDMA_SLOT_FREE
+put ltxSdmaSlotChunk 0 0
+put ltxSdmaSlotChunk 1 0
+put ltxSdmaSlotEpoch 0 0
+put ltxSdmaSlotEpoch 1 0
+put ltxSdmaSlotSeq 0 0
+put ltxSdmaSlotSeq 1 0
+put ltxSdmaEpochCtr 0 0
+put ltxSdmaOverlapCycles 0 0
+put ltxSdmaSerialCycles 0 0
+put ltxSdmaStallCount 0 0
+put ltxSdmaBytesXfer 0 0
+put ltxSdmaLastErr 0 LTX_SDMA_OK
+end
+
+fn ltx_sdma_begin_load slot ulong chunk_idx ulong nbytes ulong to int
+ensures and ge result LTX_SDMA_OK le result LTX_SDMA_ERR_OVERFLOW
+if ge slot LTX_SDMA_SLOTS
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_SLOT
+ret LTX_SDMA_ERR_SLOT
+end
+if eq nbytes 0
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_CHUNK
+ret LTX_SDMA_ERR_CHUNK
+end
+st = get ltxSdmaSlotState slot
+if ne st LTX_SDMA_SLOT_FREE
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_ACTIVE
+ret LTX_SDMA_ERR_ACTIVE
+end
+bx = get ltxSdmaBytesXfer 0
+if gt nbytes sub LTX_SDMA_U64_MAX bx
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_OVERFLOW
+ret LTX_SDMA_ERR_OVERFLOW
+end
+ep = add get ltxSdmaEpochCtr 0 1
+put ltxSdmaEpochCtr 0 ep
+put ltxSdmaSlotState slot LTX_SDMA_SLOT_COPYING
+put ltxSdmaSlotChunk slot chunk_idx
+put ltxSdmaSlotEpoch slot ep
+put ltxSdmaSlotSeq slot 0
+put ltxSdmaBytesXfer 0 add bx nbytes
+other = xor slot 1
+if eq get ltxSdmaSlotState other LTX_SDMA_SLOT_IN_USE
+put ltxSdmaOverlapCycles 0 add get ltxSdmaOverlapCycles 0 1
+end
+put ltxSdmaLastErr 0 LTX_SDMA_OK
+ret LTX_SDMA_OK
+end
+
+fn ltx_sdma_finish_load slot ulong epoch ulong to int
+ensures and ge result LTX_SDMA_OK le result LTX_SDMA_ERR_OVERFLOW
+if ge slot LTX_SDMA_SLOTS
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_SLOT
+ret LTX_SDMA_ERR_SLOT
+end
+if ne get ltxSdmaSlotState slot LTX_SDMA_SLOT_COPYING
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_UNREADY
+ret LTX_SDMA_ERR_UNREADY
+end
+if eq epoch 0
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_EPOCH
+ret LTX_SDMA_ERR_EPOCH
+end
+if ne get ltxSdmaSlotEpoch slot epoch
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_EPOCH
+ret LTX_SDMA_ERR_EPOCH
+end
+put ltxSdmaSlotState slot LTX_SDMA_SLOT_READY
+put ltxSdmaLastErr 0 LTX_SDMA_OK
+ret LTX_SDMA_OK
+end
+
+fn ltx_sdma_acquire_compute slot ulong chunk_idx ulong seq uint to int
+ensures and ge result LTX_SDMA_OK le result LTX_SDMA_ERR_OVERFLOW
+if ge slot LTX_SDMA_SLOTS
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_SLOT
+ret LTX_SDMA_ERR_SLOT
+end
+if ne get ltxSdmaSlotState slot LTX_SDMA_SLOT_READY
+put ltxSdmaStallCount 0 add get ltxSdmaStallCount 0 1
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_UNREADY
+ret LTX_SDMA_ERR_UNREADY
+end
+if ne get ltxSdmaSlotChunk slot chunk_idx
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_RANGE
+ret LTX_SDMA_ERR_RANGE
+end
+if eq seq 0
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_EPOCH
+ret LTX_SDMA_ERR_EPOCH
+end
+put ltxSdmaSlotState slot LTX_SDMA_SLOT_IN_USE
+put ltxSdmaSlotSeq slot seq
+put ltxSdmaLastErr 0 LTX_SDMA_OK
+ret LTX_SDMA_OK
+end
+
+fn ltx_sdma_release_compute slot ulong to int
+ensures and ge result LTX_SDMA_OK le result LTX_SDMA_ERR_OVERFLOW
+if ge slot LTX_SDMA_SLOTS
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_SLOT
+ret LTX_SDMA_ERR_SLOT
+end
+if ne get ltxSdmaSlotState slot LTX_SDMA_SLOT_IN_USE
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_UNREADY
+ret LTX_SDMA_ERR_UNREADY
+end
+put ltxSdmaSlotState slot LTX_SDMA_SLOT_FREE
+put ltxSdmaSlotChunk slot 0
+put ltxSdmaSlotEpoch slot 0
+put ltxSdmaSlotSeq slot 0
+put ltxSdmaLastErr 0 LTX_SDMA_OK
+ret LTX_SDMA_OK
+end
+
+fn ltx_sdma_overlap_cycles to ulong
+ret get ltxSdmaOverlapCycles 0
+end
+
+fn ltx_sdma_serial_cycles to ulong
+ret get ltxSdmaSerialCycles 0
+end
+
+fn ltx_sdma_stall_count to ulong
+ret get ltxSdmaStallCount 0
+end
+
+fn ltx_sdma_bytes_xfer to ulong
+ret get ltxSdmaBytesXfer 0
+end
+
+fn ltx_sdma_last_err to int
+ret get ltxSdmaLastErr 0
+end
+
+fn ltx_sdma_epoch_counter to ulong
+ret get ltxSdmaEpochCtr 0
+end
+
+fn ltx_sdma_slot_state slot ulong to uint
+ensures le result LTX_SDMA_SLOT_IN_USE
+if ge slot LTX_SDMA_SLOTS
+ret LTX_SDMA_SLOT_FREE
+end
+ret get ltxSdmaSlotState slot
+end
+
+fn ltx_sdma_slot_epoch slot ulong to ulong
+if ge slot LTX_SDMA_SLOTS
+ret 0
+end
+ret get ltxSdmaSlotEpoch slot
+end
+
+note Deterministic fail-closed planner & dry-run ping-pong schedule verifier
+fn ltx_sdma_verify_plan total_layers ulong chunk_sz ulong chunk_bytes ulong slot_cap ulong to int
+ensures and ge result LTX_SDMA_OK le result LTX_SDMA_ERR_OVERFLOW
+if eq total_layers 0
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_RANGE
+ret LTX_SDMA_ERR_RANGE
+end
+if eq chunk_sz 0
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_CHUNK
+ret LTX_SDMA_ERR_CHUNK
+end
+if gt chunk_sz total_layers
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_RANGE
+ret LTX_SDMA_ERR_RANGE
+end
+if ne rem total_layers chunk_sz 0
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_CHUNK
+ret LTX_SDMA_ERR_CHUNK
+end
+if eq chunk_bytes 0
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_CHUNK
+ret LTX_SDMA_ERR_CHUNK
+end
+if eq slot_cap 0
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_CHUNK
+ret LTX_SDMA_ERR_CHUNK
+end
+if gt chunk_bytes slot_cap
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_OVERFLOW
+ret LTX_SDMA_ERR_OVERFLOW
+end
+nch = div total_layers chunk_sz
+if gt nch 64
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_RANGE
+ret LTX_SDMA_ERR_RANGE
+end
+ltx_sdma_reset
+rc = ltx_sdma_begin_load 0 0 chunk_bytes
+if ne rc LTX_SDMA_OK
+ret rc
+end
+ep0 = ltx_sdma_epoch_counter
+rc = ltx_sdma_finish_load 0 ep0
+if ne rc LTX_SDMA_OK
+ret rc
+end
+rc = ltx_sdma_acquire_compute 0 0 1
+if ne rc LTX_SDMA_OK
+ret rc
+end
+ci = ulong 1
+while lt ci nch bound 64
+slot = and ci 1
+prevSlot = xor slot 1
+rc = ltx_sdma_begin_load slot ci chunk_bytes
+if ne rc LTX_SDMA_OK
+ret rc
+end
+ep = ltx_sdma_epoch_counter
+rc = ltx_sdma_finish_load slot ep
+if ne rc LTX_SDMA_OK
+ret rc
+end
+rc = ltx_sdma_release_compute prevSlot
+if ne rc LTX_SDMA_OK
+ret rc
+end
+rc = ltx_sdma_acquire_compute slot ci uint add ci 1
+if ne rc LTX_SDMA_OK
+ret rc
+end
+ci = add ci 1
+end
+lastSlot = and sub nch 1 1
+rc = ltx_sdma_release_compute lastSlot
+if ne rc LTX_SDMA_OK
+ret rc
+end
+if ne ltx_sdma_overlap_cycles sub nch 1
+put ltxSdmaLastErr 0 LTX_SDMA_ERR_EPOCH
+ret LTX_SDMA_ERR_EPOCH
+end
+ret LTX_SDMA_OK
+end
+
+note Live GPU multi-chunk ping-pong H2D+compute runner (Copy Engine 0xC7B5 + Compute Engine 0xC9C0 / Vulkan 1.1)
+fn ltx_sdma_stage_chunk_wt dst_off ulong chunk_idx ulong xfer_bytes ulong mat_bytes ulong host_b view uchar * to bool
+if or eq xfer_bytes 0 eq mat_bytes 0
+ret false
+end
+src_off = mul chunk_idx mat_bytes
+if gt add src_off mat_bytes len host_b
+ret false
+end
+vk_stage_batch_reset
+first_n = mat_bytes
+if gt first_n xfer_bytes
+first_n = xfer_bytes
+end
+if not vk_stage_batch_append_buf host_b src_off VK_BUF_WT dst_off first_n
+vk_stage_batch_reset
+ret false
+end
+done = first_n
+while lt done xfer_bytes bound 64
+rem_n = sub xfer_bytes done
+if gt rem_n mat_bytes
+rem_n = mat_bytes
+end
+if not vk_stage_batch_append_buf host_b 0 VK_BUF_WT add dst_off done rem_n
+vk_stage_batch_reset
+ret false
+end
+done = add done rem_n
+end
+if lt done xfer_bytes
+vk_stage_batch_reset
+ret false
+end
+ret vk_stage_batch_flush
+end
+
+fn ltx_sdma_dispatch_gemm_chunk pipe ulong wt_elem_off ulong out_elem_off ulong dim ulong bias_elem ulong repeats ulong to uint
+vk_w32 3072 uint dim
+vk_w32 3076 uint dim
+vk_w32 3080 uint dim
+vk_w32 3084 0
+vk_w32 3088 uint wt_elem_off
+vk_w32 3092 uint bias_elem
+vk_w32 3096 uint out_elem_off
+if not vk_cmd_begin
+ret 0
+end
+gx = div add dim 15 16
+gy = div add dim 15 16
+rep = ulong 0
+while lt rep repeats bound 32
+vk_cmd_dispatch pipe 3072 28 gx gy 1
+rep = add rep 1
+end
+ret vk_cmd_submit_async
+end
+
+fn ltx_sdma_cfg_geom dim ulong mat_elems ulong mat_bytes ulong bias_elem ulong repeats ulong to void
+put ltxSdmaCfg 0 dim
+put ltxSdmaCfg 1 mat_elems
+put ltxSdmaCfg 2 mat_bytes
+put ltxSdmaCfg 3 bias_elem
+put ltxSdmaCfg 4 repeats
+end
+
+fn ltx_sdma_cfg_ring nchunks ulong xfer_bytes ulong slot_stride ulong to void
+put ltxSdmaCfg 5 nchunks
+put ltxSdmaCfg 6 xfer_bytes
+put ltxSdmaCfg 7 slot_stride
+end
+
+fn ltx_sdma_run_pingpong_gemm pipe ulong overlap_en ulong host_b view uchar * to bool
+dim = get ltxSdmaCfg 0
+mat_elems = get ltxSdmaCfg 1
+mat_bytes = get ltxSdmaCfg 2
+bias_elem = get ltxSdmaCfg 3
+repeats = get ltxSdmaCfg 4
+nchunks = get ltxSdmaCfg 5
+xfer_bytes = get ltxSdmaCfg 6
+slot_stride = get ltxSdmaCfg 7
+if or eq nchunks 0 gt nchunks 32
+ret false
+end
+if or eq xfer_bytes 0 gt xfer_bytes slot_stride
+ret false
+end
+ltx_sdma_reset
+if eq overlap_en 0
+ci = ulong 0
+while lt ci nchunks bound 32
+if ne ltx_sdma_begin_load 0 ci xfer_bytes LTX_SDMA_OK
+ret false
+end
+epS = ltx_sdma_epoch_counter
+if not ltx_sdma_stage_chunk_wt 0 ci xfer_bytes mat_bytes host_b
+ret false
+end
+if ne ltx_sdma_finish_load 0 epS LTX_SDMA_OK
+ret false
+end
+out_el = mul add ci 1 mat_elems
+seqS = ltx_sdma_dispatch_gemm_chunk pipe 0 out_el dim bias_elem repeats
+if eq seqS 0
+ret false
+end
+if ne ltx_sdma_acquire_compute 0 ci seqS LTX_SDMA_OK
+ign_ws = vk_cmd_wait_async seqS
+ret false
+end
+if not vk_cmd_wait_async seqS
+ret false
+end
+if ne ltx_sdma_release_compute 0 LTX_SDMA_OK
+ret false
+end
+put ltxSdmaSerialCycles 0 add get ltxSdmaSerialCycles 0 1
+ci = add ci 1
+end
+ret true
+end
+if ne ltx_sdma_begin_load 0 0 xfer_bytes LTX_SDMA_OK
+ret false
+end
+ep0 = ltx_sdma_epoch_counter
+if not ltx_sdma_stage_chunk_wt 0 0 xfer_bytes mat_bytes host_b
+ret false
+end
+if ne ltx_sdma_finish_load 0 ep0 LTX_SDMA_OK
+ret false
+end
+seq = ltx_sdma_dispatch_gemm_chunk pipe 0 mat_elems dim bias_elem repeats
+if eq seq 0
+ret false
+end
+if ne ltx_sdma_acquire_compute 0 0 seq LTX_SDMA_OK
+ign_w0 = vk_cmd_wait_async seq
+ret false
+end
+ci = ulong 1
+while lt ci nchunks bound 32
+slot = and ci 1
+prevSlot = xor slot 1
+if ne ltx_sdma_begin_load slot ci xfer_bytes LTX_SDMA_OK
+ign_w1 = vk_cmd_wait_async seq
+ret false
+end
+ep = ltx_sdma_epoch_counter
+if not ltx_sdma_stage_chunk_wt mul slot slot_stride ci xfer_bytes mat_bytes host_b
+ign_w2 = vk_cmd_wait_async seq
+ret false
+end
+if ne ltx_sdma_finish_load slot ep LTX_SDMA_OK
+ign_w3 = vk_cmd_wait_async seq
+ret false
+end
+if not vk_cmd_wait_async seq
+ret false
+end
+if ne ltx_sdma_release_compute prevSlot LTX_SDMA_OK
+ret false
+end
+wt_el = div mul slot slot_stride 4
+out_el = mul add ci 1 mat_elems
+seq = ltx_sdma_dispatch_gemm_chunk pipe wt_el out_el dim bias_elem repeats
+if eq seq 0
+ret false
+end
+if ne ltx_sdma_acquire_compute slot ci seq LTX_SDMA_OK
+ign_w4 = vk_cmd_wait_async seq
+ret false
+end
+ci = add ci 1
+end
+lastSlot = and sub nchunks 1 1
+if not vk_cmd_wait_async seq
+ret false
+end
+ret eq ltx_sdma_release_compute lastSlot LTX_SDMA_OK
+end
+
 note Emit SPIR-V 1.3 head transpose kernel: [T, H, 128] <-> [H, T, 128] in VK_BUF_WORK
 fn ltx_emit_head_xpose128 to ulong
 spv_preamble 90 128 1 1
@@ -1812,37 +2325,108 @@ ret vko_flush_async
 end
 
 note Run all 48 Gemma-4 layers with double-buffered async Copy (0xC7B5) + Compute (0xC9C0) overlap (#8)
+note Gated by OMEGAPULSAR_STREAM_DMA with strict fence/epoch slot protection (zero overwrite race).
 fn g4_forward_all T ulong to bool
 if not vko_flush
 ret false
 end
 csz = ltx_g4_chunk_sz
 nch = div 48 csz
+half = ltx_lora_half
+if eq half 0
+half = ulong 1
+end
+ltx_sdma_reset
+if not ltx_sdma_enabled
+ci = ulong 0
+while lt ci nch bound 24
+c0 = mul ci csz
+if ne ltx_sdma_begin_load 0 ci half LTX_SDMA_OK
+ret false
+end
+epS = ltx_sdma_epoch_counter
+if not g4_load_chunk 0 c0 csz
+ret false
+end
+if ne ltx_sdma_finish_load 0 epS LTX_SDMA_OK
+ret false
+end
+seqS = g4_dispatch_chunk 0 c0 csz T
+if eq seqS 0
+ret false
+end
+if ne ltx_sdma_acquire_compute 0 ci seqS LTX_SDMA_OK
+ign_ws = vko_wait_async seqS
+ret false
+end
+if not vko_wait_async seqS
+ret false
+end
+if ne ltx_sdma_release_compute 0 LTX_SDMA_OK
+ret false
+end
+put ltxSdmaSerialCycles 0 add get ltxSdmaSerialCycles 0 1
+ci = add ci 1
+end
+ret true
+end
+if ne ltx_sdma_begin_load 0 0 half LTX_SDMA_OK
+ret false
+end
+ep0 = ltx_sdma_epoch_counter
 if not g4_load_chunk 0 0 csz
+ret false
+end
+if ne ltx_sdma_finish_load 0 ep0 LTX_SDMA_OK
 ret false
 end
 seq = g4_dispatch_chunk 0 0 csz T
 if eq seq 0
 ret false
 end
+if ne ltx_sdma_acquire_compute 0 0 seq LTX_SDMA_OK
+ign_w0 = vko_wait_async seq
+ret false
+end
 ci = ulong 1
 while lt ci nch bound 24
 slot = and ci 1
+prevSlot = xor slot 1
 c0 = mul ci csz
+if ne ltx_sdma_begin_load slot ci half LTX_SDMA_OK
+ign_w1 = vko_wait_async seq
+ret false
+end
+ep = ltx_sdma_epoch_counter
 if not g4_load_chunk slot c0 csz
-ign_w = vko_wait_async seq
+ign_w2 = vko_wait_async seq
+ret false
+end
+if ne ltx_sdma_finish_load slot ep LTX_SDMA_OK
+ign_w3 = vko_wait_async seq
 ret false
 end
 if not vko_wait_async seq
+ret false
+end
+if ne ltx_sdma_release_compute prevSlot LTX_SDMA_OK
 ret false
 end
 seq = g4_dispatch_chunk slot c0 csz T
 if eq seq 0
 ret false
 end
+if ne ltx_sdma_acquire_compute slot ci seq LTX_SDMA_OK
+ign_w4 = vko_wait_async seq
+ret false
+end
 ci = add ci 1
 end
-ret vko_wait_async seq
+lastSlot = and sub nch 1 1
+if not vko_wait_async seq
+ret false
+end
+ret eq ltx_sdma_release_compute lastSlot LTX_SDMA_OK
 end
 
 note Run all 48 LTX-2.5-22B Dual-Stream Video+Audio DiT blocks (resident in VK_BUF_WT, streaming >= ltxResBlocks via VK_BUF_LORA 2-slot async overlap!)
@@ -1851,7 +2435,13 @@ wtBase = get vkBufH VK_BUF_WT
 loraBase = get vkBufH VK_BUF_LORA
 resN = get ltxResBlocks 0
 seq = uint 0
+useOv = ltx_sdma_enabled
+blkHalf = ltx_lora_half
+if eq blkHalf 0
+blkHalf = ulong 1
+end
 if lt resN 48
+ltx_sdma_reset
 if not vko_flush
 ret false
 end
@@ -1862,15 +2452,49 @@ blkBase = wtBase
 isStr = ge bi resN
 if isStr
 blkBase = loraBase
+if useOv
+curSlot = and bi 1
 if eq bi resN
-if not ltx_stream_block bi and bi 1
+if ne ltx_sdma_begin_load curSlot bi blkHalf LTX_SDMA_OK
+ret false
+end
+epB0 = ltx_sdma_epoch_counter
+if not ltx_stream_block bi curSlot
+ret false
+end
+if ne ltx_sdma_finish_load curSlot epB0 LTX_SDMA_OK
+ret false
+end
+if ne ltx_sdma_acquire_compute curSlot bi 1 LTX_SDMA_OK
 ret false
 end
 else
 if not vko_wait_async seq
 ret false
 end
+prevBSlot = xor curSlot 1
+if ne ltx_sdma_release_compute prevBSlot LTX_SDMA_OK
+ret false
+end
+if ne ltx_sdma_acquire_compute curSlot bi seq LTX_SDMA_OK
+ret false
+end
 seq = uint 0
+end
+else
+if ne ltx_sdma_begin_load 0 bi blkHalf LTX_SDMA_OK
+ret false
+end
+epBS = ltx_sdma_epoch_counter
+if not ltx_stream_block bi 0
+ret false
+end
+if ne ltx_sdma_finish_load 0 epBS LTX_SDMA_OK
+ret false
+end
+if ne ltx_sdma_acquire_compute 0 bi 1 LTX_SDMA_OK
+ret false
+end
 end
 end
 note Per-block modulation: LTX_W_BMOD = LTX_W_MOD + transformer_blocks.bi.scale_shift_table (+ LTX_W_BMOD0 for t=0 I2V!)
@@ -2135,21 +2759,48 @@ end
 end
 
 if isStr
+if useOv
 seq = vko_flush_async
 if eq seq 0
 ret false
 end
 if lt add bi 1 48
 nxt = add bi 1
-if not ltx_stream_block nxt and nxt 1
+nxtSlot = and nxt 1
+if ne ltx_sdma_begin_load nxtSlot nxt blkHalf LTX_SDMA_OK
+ign_lw0 = vko_wait_async seq
+ret false
+end
+epN = ltx_sdma_epoch_counter
+if not ltx_stream_block nxt nxtSlot
 ign_lw = vko_wait_async seq
 ret false
 end
+if ne ltx_sdma_finish_load nxtSlot epN LTX_SDMA_OK
+ign_lw1 = vko_wait_async seq
+ret false
+end
+end
+else
+if not vko_flush
+ret false
+end
+if ne ltx_sdma_release_compute 0 LTX_SDMA_OK
+ret false
+end
+put ltxSdmaSerialCycles 0 add get ltxSdmaSerialCycles 0 1
 end
 end
 end
 if ne seq 0
-ret vko_wait_async seq
+if not vko_wait_async seq
+ret false
+end
+if useOv
+if ne ltx_sdma_release_compute ulong 1 LTX_SDMA_OK
+ret false
+end
+end
 end
 ret true
 end

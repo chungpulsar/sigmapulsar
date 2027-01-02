@@ -1917,7 +1917,7 @@ fn vks_prepare_spv spv_off ulong spv_sz ulong to ulong
     if and eq op 12 ge wc 5
       if eq get vksSpvIn add pos 3 1
         ext = get vksSpvIn add pos 4
-        if and ge ext 200 le ext 213
+        if and ge ext 200 le ext 217
           hasAnyCustom = true
           if eq ext 201
             hasExt201 = true

@@ -76,6 +76,7 @@ global xecHasEntry   uchar 1
 global xecHasExit    uchar 1
 global xecAluSwsb    uint 1
 global xecSendSwsb   uint 1
+global xecIrMeta     ulong 8
 
 global xecTypeKind   uchar 2048
 global xecTypeElem   uint 2048
@@ -152,6 +153,35 @@ fn xec_get_bindings to uint
   ret get xecBindings 0
 end
 
+fn xec_get_ir_meta idx ulong to ulong
+  if ge idx SPVIR_META_LEN
+    ret 0
+  end
+  ret get xecIrMeta idx
+end
+
+fn xec_map_spvir_err rc int to bool
+  if eq rc SPVIR_ERR_MAGIC
+    ret xec_set_err XEC_ERR_MAGIC
+  end
+  if eq rc SPVIR_ERR_VERSION
+    ret xec_set_err XEC_ERR_VERSION
+  end
+  if eq rc SPVIR_ERR_BOUND
+    ret xec_set_err XEC_ERR_BOUND
+  end
+  if or eq rc SPVIR_ERR_INSN_ZERO eq rc SPVIR_ERR_INSN_EOF
+    ret xec_set_err XEC_ERR_TRUNC
+  end
+  if or eq rc SPVIR_ERR_INCOMPAT_ADA_EXT eq rc SPVIR_ERR_INCOMPAT_PHYS_BUF
+    ret xec_set_err XEC_ERR_UNSUPPORTED
+  end
+  if eq rc SPVIR_ERR_TRUNC
+    ret xec_set_err XEC_ERR_SIZE
+  end
+  ret xec_set_err XEC_ERR_UNSUPPORTED
+end
+
 fn xec_get_insns to ulong
   ret xei_get_insns
 end
@@ -225,6 +255,9 @@ fn xec_reset to void
   put xecFixCnt 0 0
   put xecAluSwsb 0 xei_swsb 1 0 XEI_SWSB_REGDIST
   put xecSendSwsb 0 xei_swsb 0 0 XEI_SWSB_BOTH
+  for z ulong SPVIR_META_LEN bound 8
+    put xecIrMeta z 0
+  end
   for i ulong XEC_MAX_IDS bound 2048
     put xecTypeKind i 0
     put xecTypeElem i 0
@@ -1250,32 +1283,45 @@ fn xec_exec_inst pos ulong wc uint op uint to bool
   ret xec_exec_alu op pos wc
 end
 
-fn xec_compile_loaded nw ulong to bool
-  if lt nw 5
+fn xec_compile_words words view uint * nw ulong to bool
+  if or lt nw 5 or gt nw XEC_MAX_WORDS lt len words nw
     ret xec_set_err XEC_ERR_SIZE
   end
-  if ne get xecW 0 XEC_SPV_MAGIC
-    ret xec_set_err XEC_ERR_MAGIC
+  meta = new ulong 8 0
+  insn = new uint 2 0
+  irc = spvir_parse_module words nw meta
+  if ne irc SPVIR_OK
+    ret xec_map_spvir_err irc
   end
-  ver = get xecW 1
-  maj = and shr ver 16 255
-  if or eq ver 0 ne maj 1
-    ret xec_set_err XEC_ERR_VERSION
+  for z ulong SPVIR_META_LEN bound 8
+    put xecIrMeta z get meta z
   end
-  bnd = get xecW 3
-  if or eq bnd 0 gt ulong bnd XEC_MAX_IDS
+  if or spvir_has_flag meta SPVIR_FLAG_ADA_EXT spvir_has_flag meta SPVIR_FLAG_PHYS_STORAGE
+    ret xec_set_err XEC_ERR_UNSUPPORTED
+  end
+  if gt get meta SPVIR_META_FN_COUNT 0
+    crc = spvir_check_backend_compat meta SPVIR_BE_XE2
+    if ne crc SPVIR_OK
+      ret xec_map_spvir_err crc
+    end
+  end
+  bnd_u = get meta SPVIR_META_BOUND
+  if or eq bnd_u 0 gt bnd_u XEC_MAX_IDS
     ret xec_set_err XEC_ERR_BOUND
   end
-  put xecBound 0 bnd
+  for i ulong nw bound 16384
+    put xecW i get words i
+  end
+  put xecBound 0 uint bnd_u
   put xecNW 0 nw
   pos = ulong 5
   while lt pos nw bound 16384
-    hdr = get xecW pos
-    wc = shr hdr 16
-    op = and hdr 65535
-    if or eq wc 0 gt add pos ulong wc nw
-      ret xec_set_err XEC_ERR_TRUNC
+    drc = spvir_decode_insn words nw pos insn
+    if ne drc SPVIR_OK
+      ret xec_map_spvir_err drc
     end
+    wc = get insn 0
+    op = get insn 1
     if not xec_exec_inst pos wc op
       ret false
     end
@@ -1302,33 +1348,18 @@ end
 
 fn xec_compile_bytes spv view uchar * nbytes ulong to bool
   xec_reset
-  if or eq nbytes 0 or lt nbytes 20 ne and nbytes 3 0
-    ret xec_set_err XEC_ERR_SIZE
+  wbuf = new uint 16384 0
+  nw_out = new ulong 1 0
+  urc = spvir_unpack_bytes spv nbytes wbuf XEC_MAX_WORDS nw_out
+  if ne urc SPVIR_OK
+    ret xec_map_spvir_err urc
   end
-  nw = div nbytes 4
-  if gt nw XEC_MAX_WORDS
-    ret xec_set_err XEC_ERR_SIZE
-  end
-  for i ulong nw bound 16384
-    bo = mul i 4
-    w0 = uint get spv bo
-    w1 = shl uint get spv add bo 1 8
-    w2 = shl uint get spv add bo 2 16
-    w3 = shl uint get spv add bo 3 24
-    put xecW i or or w0 w1 or w2 w3
-  end
-  ret xec_compile_loaded nw
+  ret xec_compile_words wbuf get nw_out 0
 end
 
 fn xec_compile_u32 words view uint * nw ulong to bool
   xec_reset
-  if or lt nw 5 gt nw XEC_MAX_WORDS
-    ret xec_set_err XEC_ERR_SIZE
-  end
-  for i ulong nw bound 16384
-    put xecW i get words i
-  end
-  ret xec_compile_loaded nw
+  ret xec_compile_words words nw
 end
 
 fn xec_fill_walker cw edit uint * kernel_va ulong gx uint gy uint gz uint to bool

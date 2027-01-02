@@ -1,0 +1,534 @@
+note SPDX-License-Identifier: MIT
+note Live RTX 4090 LTX-2.5 Stream-DMA Double-Buffered Overlap Verification & Benchmark.
+note Verifies:
+note   1. Deterministic 48-layer Gemma-4 12-chunk ping-pong plan verifier (ltx_sdma_verify_plan)
+note      and OMEGAPULSAR_STREAM_DMA mode toggle (ltx_set_sdma_mode / ltx_sdma_enabled).
+note   2. 5 fail-closed negative-control mutants:
+note        M1: invalid chunk size 0 / non-divisible / overflow chunk_bytes
+note        M2: OOB slot (>= 2) across all ltx_sdma_* entrypoints
+note        M3: write into active IN_USE or COPYING slot
+note        M4: unready acquire (COPYING slot), bad epoch, and mismatched chunk index
+note        M5: tampered GPU output (1-ULP bit flip detected by exact verifier)
+note   3. Live RTX 4090 (SM_89) 12-chunk (48 MiB H2D) ping-pong ltx25_vk.om Stream-DMA
+note      overlap (Copy Engine AMPERE_DMA_COPY_B 0xC7B5 + Compute Engine ADA_COMPUTE_A 0xC9C0)
+note      vs serial H2D+compute, verifying 0-ULP bit-exact parity across all 12 chunks.
+note Composes after: vk_slot.om, gpu_abi.om, nvrm_ctx.om, sm89_enc.om, sm89_regalloc.om,
+note   sm89_sched.om, spv_sm89_cc.om, qmd_v3.om, spv_asm.om, spv_diff_a.om, spv_diff_b.om,
+note   spv_gguf.om, spv_dit.om, spv_flash_attn.om, fp8_nvfp4.om, spv_hmma_tile.om,
+note   spv_fp8.om, spv_nvfp4.om, spv_dit_ops.om, fp8_loader.om, nvfp4_loader.om, gguf.om,
+note   st_read.om, vk_ops.om, dit_math.om, spv_ltx25.om, ltx25_dit.om, ltx25_vk.om.
+
+const LTXS_CHUNKS      ulong 12
+const LTXS_DIM         ulong 256
+const LTXS_MAT_ELEMS   ulong 65536
+const LTXS_MAT_BYTES   ulong 262144
+const LTXS_XFER_BYTES  ulong 4194304
+const LTXS_SLOT_STRIDE ulong 8388608
+const LTXS_BIAS_OFF    ulong 16777216
+const LTXS_BIAS_ELEM   ulong 4194304
+
+global ltxsHostA   f32 65536
+global ltxsHostB   f32 65536
+global ltxsHostBi  f32 256
+global ltxsHostC   f32 65536
+global ltxsChunksB uchar 3145728
+global ltxsNumBuf  uchar 32
+
+text t_ltxs_fail   "LTX25_STREAM_DMA_LIVE_TEST FAIL step="
+text t_ltxs_pfx    "LTX25_STREAM_DMA_LIVE_TEST PASS chunks=12 xfer_mb=48 overlap_cycles="
+text t_ltxs_serial " serial_us="
+text t_ltxs_ovlp   " overlap_us="
+text t_ltxs_spd    " speedup="
+text t_ltxs_tail   "x mutants=5/5 zero_ulp_err=0 ZERO_XID\n"
+
+fn ltxs_puts fd int s view uchar * to void
+  ign = write fd s 0 len s
+end
+
+fn ltxs_putu fd int v ulong to void
+  if eq v 0
+    put ltxsNumBuf 0 48
+    ign0 = write fd ltxsNumBuf 0 1
+    ret
+  end
+  n = ulong 0
+  x = v
+  while gt x 0 bound 24
+    put ltxsNumBuf n uchar add 48 rem x 10
+    x = div x 10
+    n = add n 1
+  end
+  i = ulong 0
+  while lt i div n 2 bound 12
+    j = sub sub n 1 i
+    tmp = get ltxsNumBuf i
+    put ltxsNumBuf i get ltxsNumBuf j
+    put ltxsNumBuf j tmp
+    i = add i 1
+  end
+  ign1 = write fd ltxsNumBuf 0 n
+end
+
+fn ltxs_put_speedup fd int serial_us ulong overlap_us ulong to void
+  if eq overlap_us 0
+    ltxs_putu fd 0
+    ret
+  end
+  sp100 = div mul serial_us 100 overlap_us
+  whole = div sp100 100
+  frac = rem sp100 100
+  ltxs_putu fd whole
+  put ltxsNumBuf 0 46
+  put ltxsNumBuf 1 uchar add 48 div frac 10
+  put ltxsNumBuf 2 uchar add 48 rem frac 10
+  ign = write fd ltxsNumBuf 0 3
+end
+
+fn ltxs_fail step ulong to int
+  ltxs_puts 2 t_ltxs_fail
+  ltxs_putu 2 step
+  put ltxsNumBuf 0 10
+  ign = write 2 ltxsNumBuf 0 1
+  ret 1
+end
+
+note =========================================================================
+note SPIR-V 1.3 FP32 GEMM Shader (256x256x256): C = A @ B^T + bias
+note   pc[0]=M, pc[1]=N, pc[2]=K, pc[3]=offA(WORK), pc[4]=offB(WT), pc[5]=offBias(WT), pc[6]=offC(WORK)
+note =========================================================================
+fn ltxs_emit_gemm_spv to ulong
+  spv_preamble 120 16 16 1
+  spv_i3 43 6 40 3
+  spv_i3 43 6 41 4
+  spv_i3 43 6 42 5
+  spv_i3 43 6 43 6
+  spv_i3 43 6 44 4294967295
+
+  spv_i4 54 2 4 0 3
+  spv_i1 248 5
+  spv_i3 59 37 45 7
+  spv_i3 59 38 46 7
+
+  spv_i4 65 24 47 25 27
+  spv_i3 61 6 48 47
+  spv_i4 65 24 49 25 28
+  spv_i3 61 6 50 49
+
+  spv_load_pc 51 52 27
+  spv_load_pc 53 54 28
+  spv_load_pc 55 56 30
+  spv_load_pc 57 58 40
+  spv_load_pc 59 60 41
+  spv_load_pc 61 62 42
+  spv_load_pc 63 64 43
+
+  spv_i4 176 9 65 50 52
+  spv_i4 176 9 66 48 54
+  spv_i4 167 9 67 65 66
+  spv_i2 247 99 0
+  spv_i3 250 67 68 99
+
+  spv_i1 248 68
+  spv_i2 62 45 31
+  spv_i2 62 46 27
+  spv_i4 132 6 69 50 56
+  spv_i4 128 6 70 58 69
+  spv_i4 132 6 71 48 56
+  spv_i4 128 6 72 60 71
+  spv_i1 249 73
+
+  spv_i1 248 73
+  spv_i3 246 90 88 0
+  spv_i1 249 74
+
+  spv_i1 248 74
+  spv_i3 61 6 75 46
+  spv_i4 176 9 76 75 56
+  spv_i3 250 76 77 90
+
+  spv_i1 248 77
+  spv_i4 128 6 78 70 75
+  spv_load_u32 15 79 80 78
+  spv_i3 124 8 81 80
+  spv_i4 128 6 82 72 75
+  spv_load_u32 16 83 84 82
+  spv_i3 124 8 85 84
+  spv_i3 61 8 86 45
+  spv_i4 133 8 87 81 85
+  spv_i4 129 8 100 86 87
+  spv_i2 62 45 100
+  spv_i1 249 88
+
+  spv_i1 248 88
+  spv_i4 128 6 89 75 28
+  spv_i2 62 46 89
+  spv_i1 249 73
+
+  spv_i1 248 90
+  spv_i4 171 9 91 62 44
+  spv_i2 247 97 0
+  spv_i3 250 91 92 97
+
+  spv_i1 248 92
+  spv_i4 128 6 93 62 48
+  spv_load_u32 16 94 95 93
+  spv_i3 124 8 96 95
+  spv_i3 61 8 101 45
+  spv_i4 129 8 102 101 96
+  spv_i2 62 45 102
+  spv_i1 249 97
+
+  spv_i1 248 97
+  spv_i3 61 8 103 45
+  spv_i3 124 6 104 103
+  spv_i4 132 6 105 50 54
+  spv_i4 128 6 106 105 48
+  spv_i4 128 6 107 64 106
+  spv_store_u32 15 108 107 104
+  spv_i1 249 99
+
+  spv_i1 248 99
+  spv_op 1 253
+  spv_op 1 56
+  ret spv_bytes
+end
+
+note =========================================================================
+note Part 1: Deterministic Plan Verification & Mode Toggle
+note =========================================================================
+fn test_ltxs_plan_and_mode to int
+  note Verify 48-layer Gemma-4 12-chunk plan (chunk_sz=4, 4 MiB/chunk, 8 MiB slot cap)
+  if ne ltx_sdma_verify_plan 48 4 LTXS_XFER_BYTES LTXS_SLOT_STRIDE LTX_SDMA_OK
+    ret ltxs_fail 1
+  end
+  if ne ltx_sdma_overlap_cycles 11
+    ret ltxs_fail 2
+  end
+  if ne ltx_sdma_slot_state 0 LTX_SDMA_SLOT_FREE
+    ret ltxs_fail 3
+  end
+  if ne ltx_sdma_slot_state 1 LTX_SDMA_SLOT_FREE
+    ret ltxs_fail 4
+  end
+  if ne ltx_sdma_bytes_xfer mul 12 LTXS_XFER_BYTES
+    ret ltxs_fail 5
+  end
+
+  note Verify 48-layer Gemma-4 24-chunk low-VRAM plan (chunk_sz=2)
+  if ne ltx_sdma_verify_plan 48 2 LTXS_XFER_BYTES LTXS_SLOT_STRIDE LTX_SDMA_OK
+    ret ltxs_fail 6
+  end
+  if ne ltx_sdma_overlap_cycles 23
+    ret ltxs_fail 7
+  end
+
+  note Verify OMEGAPULSAR_STREAM_DMA mode toggle API
+  ltx_set_sdma_mode 0
+  if ltx_sdma_enabled
+    ret ltxs_fail 8
+  end
+  ltx_set_sdma_mode 1
+  if not ltx_sdma_enabled
+    ret ltxs_fail 9
+  end
+  ret 0
+end
+
+note =========================================================================
+note Part 2: Fail-Closed Negative-Control Mutants (M1..M4 here; M5 on live GPU)
+note =========================================================================
+fn test_ltxs_negative_mutants to int
+  ltx_sdma_reset
+
+  note Mutant 1: Invalid chunk size 0, non-divisible chunk size, zero bytes, overflow slot cap
+  if ne ltx_sdma_verify_plan 48 0 LTXS_XFER_BYTES LTXS_SLOT_STRIDE LTX_SDMA_ERR_CHUNK
+    ret ltxs_fail 20
+  end
+  if ne ltx_sdma_verify_plan 48 5 LTXS_XFER_BYTES LTXS_SLOT_STRIDE LTX_SDMA_ERR_CHUNK
+    ret ltxs_fail 21
+  end
+  if ne ltx_sdma_verify_plan 48 4 0 LTXS_SLOT_STRIDE LTX_SDMA_ERR_CHUNK
+    ret ltxs_fail 22
+  end
+  if ne ltx_sdma_verify_plan 48 4 add LTXS_SLOT_STRIDE 1 LTXS_SLOT_STRIDE LTX_SDMA_ERR_OVERFLOW
+    ret ltxs_fail 23
+  end
+  if ne ltx_sdma_begin_load 0 0 0 LTX_SDMA_ERR_CHUNK
+    ret ltxs_fail 24
+  end
+
+  note Mutant 2: OOB slot (>= 2) rejected fail-closed across all entrypoints
+  if ne ltx_sdma_begin_load 2 0 4096 LTX_SDMA_ERR_SLOT
+    ret ltxs_fail 25
+  end
+  if ne ltx_sdma_finish_load 2 1 LTX_SDMA_ERR_SLOT
+    ret ltxs_fail 26
+  end
+  if ne ltx_sdma_acquire_compute 2 0 1 LTX_SDMA_ERR_SLOT
+    ret ltxs_fail 27
+  end
+  if ne ltx_sdma_release_compute 99 LTX_SDMA_ERR_SLOT
+    ret ltxs_fail 28
+  end
+
+  note Mutant 3: Write into active slot (COPYING or IN_USE) rejected fail-closed
+  ltx_sdma_reset
+  if ne ltx_sdma_begin_load 0 0 4096 LTX_SDMA_OK
+    ret ltxs_fail 29
+  end
+  ep0 = ltx_sdma_epoch_counter
+  if ne ltx_sdma_begin_load 0 2 4096 LTX_SDMA_ERR_ACTIVE
+    ret ltxs_fail 30
+  end
+  if ne ltx_sdma_finish_load 0 ep0 LTX_SDMA_OK
+    ret ltxs_fail 31
+  end
+  if ne ltx_sdma_acquire_compute 0 0 7 LTX_SDMA_OK
+    ret ltxs_fail 32
+  end
+  if ne ltx_sdma_begin_load 0 2 4096 LTX_SDMA_ERR_ACTIVE
+    ret ltxs_fail 33
+  end
+
+  note Mutant 4: Unready acquire (COPYING slot), bad epoch, and mismatched chunk index
+  if ne ltx_sdma_begin_load 1 1 4096 LTX_SDMA_OK
+    ret ltxs_fail 34
+  end
+  ep1 = ltx_sdma_epoch_counter
+  if ne ltx_sdma_acquire_compute 1 1 8 LTX_SDMA_ERR_UNREADY
+    ret ltxs_fail 35
+  end
+  if eq ltx_sdma_stall_count 0
+    ret ltxs_fail 36
+  end
+  if ne ltx_sdma_finish_load 1 add ep1 99 LTX_SDMA_ERR_EPOCH
+    ret ltxs_fail 37
+  end
+  if ne ltx_sdma_finish_load 1 0 LTX_SDMA_ERR_EPOCH
+    ret ltxs_fail 38
+  end
+  if ne ltx_sdma_finish_load 1 ep1 LTX_SDMA_OK
+    ret ltxs_fail 39
+  end
+  if ne ltx_sdma_acquire_compute 1 3 8 LTX_SDMA_ERR_RANGE
+    ret ltxs_fail 40
+  end
+  if ne ltx_sdma_acquire_compute 1 1 0 LTX_SDMA_ERR_EPOCH
+    ret ltxs_fail 41
+  end
+  if ne ltx_sdma_release_compute 0 LTX_SDMA_OK
+    ret ltxs_fail 42
+  end
+  if ne ltx_sdma_acquire_compute 1 1 8 LTX_SDMA_OK
+    ret ltxs_fail 43
+  end
+  if ne ltx_sdma_release_compute 1 LTX_SDMA_OK
+    ret ltxs_fail 44
+  end
+  ret 0
+end
+
+note =========================================================================
+note Part 3: Live RTX 4090 12-Chunk Ping-Pong Overlap vs Serial + 0-ULP + M5
+note =========================================================================
+fn ltxs_fill_chunk_b ci ulong to void
+  lbase = mul ci LTXS_MAT_BYTES
+  i = ulong 0
+  while lt i LTXS_MAT_ELEMS bound 65536
+    v = f32 add 1 rem add mul i 3 mul ci 5 7
+    put ltxsHostB i v
+    u = bitcast uint v
+    bo = add lbase mul i 4
+    put ltxsChunksB bo uchar and u 255
+    put ltxsChunksB add bo 1 uchar and shr u 8 255
+    put ltxsChunksB add bo 2 uchar and shr u 16 255
+    put ltxsChunksB add bo 3 uchar and shr u 24 255
+    i = add i 1
+  end
+end
+
+fn ltxs_verify_chunk_exact ci ulong to ulong
+  ltxs_fill_chunk_b ci
+  errs = ulong 0
+  r = ulong 0
+  while lt r LTXS_DIM bound 8
+    c = ulong 0
+    while lt c LTXS_DIM bound 256
+      acc = get ltxsHostBi c
+      kk = ulong 0
+      while lt kk LTXS_DIM bound 256
+        acc = add acc mul get ltxsHostA add mul r LTXS_DIM kk get ltxsHostB add mul c LTXS_DIM kk
+        kk = add kk 1
+      end
+      got = get ltxsHostC add mul r LTXS_DIM c
+      if ne bitcast uint got bitcast uint acc
+        errs = add errs 1
+      end
+      c = add c 1
+    end
+    r = add r 32
+  end
+  ret errs
+end
+
+fn test_ltxs_live_gpu to int
+  note Init GPU: 16 MiB WORK, 32 MiB WT (2x8 MiB ping-pong + bias), 1 MiB LORA, 16 MiB STAGE (2x8 MiB)
+  if not vk_init 16777216 33554432 1048576 16777216
+    ret ltxs_fail 50
+  end
+
+  spv_sz = ltxs_emit_gemm_spv
+  pipe = vk_create_pipeline SPV_BASE spv_sz
+  if eq pipe 0
+    ret ltxs_fail 51
+  end
+
+  note Prepare deterministic input matrix A and bias
+  i = ulong 0
+  while lt i LTXS_MAT_ELEMS bound 65536
+    put ltxsHostA i f32 add 1 rem i 5
+    i = add i 1
+  end
+  j = ulong 0
+  while lt j LTXS_DIM bound 256
+    put ltxsHostBi j f32 add 10 j
+    j = add j 1
+  end
+
+  note Upload A -> WORK[0] and bias -> WT[16 MiB]
+  base = get vkState 14
+  stg = add base 16384
+  chunk_f = ulong 8192
+  off_f = ulong 0
+  while lt off_f LTXS_MAT_ELEMS bound 8
+    ci = ulong 0
+    while lt ci chunk_f bound 8192
+      vk_w32 add 16384 mul ci 4 bitcast uint get ltxsHostA add off_f ci
+      ci = add ci 1
+    end
+    if not vk_upload VK_BUF_WORK mul off_f 4 stg mul chunk_f 4
+      ret ltxs_fail 52
+    end
+    off_f = add off_f chunk_f
+  end
+  ci = ulong 0
+  while lt ci LTXS_DIM bound 256
+    vk_w32 add 16384 mul ci 4 bitcast uint get ltxsHostBi ci
+    ci = add ci 1
+  end
+  if not vk_upload VK_BUF_WT LTXS_BIAS_OFF stg 1024
+    ret ltxs_fail 53
+  end
+
+  note Pre-populate all 12 chunk weight matrices on host
+  ch = ulong 0
+  while lt ch LTXS_CHUNKS bound 12
+    ltxs_fill_chunk_b ch
+    ch = add ch 1
+  end
+
+  ltx_sdma_cfg_geom LTXS_DIM LTXS_MAT_ELEMS LTXS_MAT_BYTES LTXS_BIAS_ELEM 16
+  ltx_sdma_cfg_ring LTXS_CHUNKS LTXS_XFER_BYTES LTXS_SLOT_STRIDE
+
+  note Warmup run so GPU clocks and caches are steady
+  if not ltx_sdma_run_pingpong_gemm pipe 0 ltxsChunksB
+    ret ltxs_fail 54
+  end
+
+  note ---- Benchmark A: Serial H2D + Compute (12 chunks = 48 MiB) ----
+  ts0 = monons
+  if not ltx_sdma_run_pingpong_gemm pipe 0 ltxsChunksB
+    ret ltxs_fail 55
+  end
+  ts1 = monons
+  serial_us = ulong 0
+  if gt ts1 ts0
+    serial_us = div ulong sub ts1 ts0 1000
+  end
+  if ne ltx_sdma_serial_cycles LTXS_CHUNKS
+    ret ltxs_fail 56
+  end
+  if ne ltx_sdma_overlap_cycles 0
+    ret ltxs_fail 57
+  end
+
+  note ---- Benchmark B: Double-Buffered Async Stream-DMA Overlap (12 chunks = 48 MiB) ----
+  to0 = monons
+  if not ltx_sdma_run_pingpong_gemm pipe 1 ltxsChunksB
+    ret ltxs_fail 58
+  end
+  to1 = monons
+  overlap_us = ulong 0
+  if gt to1 to0
+    overlap_us = div ulong sub to1 to0 1000
+  end
+  if ne ltx_sdma_overlap_cycles sub LTXS_CHUNKS 1
+    ret ltxs_fail 59
+  end
+  if ne ltx_sdma_bytes_xfer mul LTXS_CHUNKS LTXS_XFER_BYTES
+    ret ltxs_fail 60
+  end
+  if ne ltx_sdma_slot_state 0 LTX_SDMA_SLOT_FREE
+    ret ltxs_fail 61
+  end
+  if ne ltx_sdma_slot_state 1 LTX_SDMA_SLOT_FREE
+    ret ltxs_fail 62
+  end
+
+  note ---- Zero-Corruption 0-ULP Verification across ALL 12 chunks ----
+  ch = ulong 0
+  while lt ch LTXS_CHUNKS bound 12
+    out_byte_off = mul add ch 1 LTXS_MAT_BYTES
+    off_f = ulong 0
+    while lt off_f LTXS_MAT_ELEMS bound 8
+      if not vk_download stg VK_BUF_WORK add out_byte_off mul off_f 4 mul chunk_f 4
+        ret ltxs_fail 63
+      end
+      ci = ulong 0
+      while lt ci chunk_f bound 8192
+        put ltxsHostC add off_f ci bitcast f32 vk_r32 add 16384 mul ci 4
+        ci = add ci 1
+      end
+      off_f = add off_f chunk_f
+    end
+    if ne ltxs_verify_chunk_exact ch 0
+      ret ltxs_fail 64
+    end
+    ch = add ch 1
+  end
+
+  note Mutant 5: Tampered GPU output (1-ULP bit flip) MUST be caught fail-closed
+  orig_u = bitcast uint get ltxsHostC 0
+  put ltxsHostC 0 bitcast f32 xor orig_u 1
+  if eq ltxs_verify_chunk_exact sub LTXS_CHUNKS 1 0
+    ret ltxs_fail 65
+  end
+  put ltxsHostC 0 bitcast f32 orig_u
+
+  ltxs_puts 1 t_ltxs_pfx
+  ltxs_putu 1 ltx_sdma_overlap_cycles
+  ltxs_puts 1 t_ltxs_serial
+  ltxs_putu 1 serial_us
+  ltxs_puts 1 t_ltxs_ovlp
+  ltxs_putu 1 overlap_us
+  ltxs_puts 1 t_ltxs_spd
+  ltxs_put_speedup 1 serial_us overlap_us
+  ltxs_puts 1 t_ltxs_tail
+  ret 0
+end
+
+fn main to int
+  r0 = test_ltxs_plan_and_mode
+  if ne r0 0
+    ret r0
+  end
+  r1 = test_ltxs_negative_mutants
+  if ne r1 0
+    ret r1
+  end
+  r2 = test_ltxs_live_gpu
+  if ne r2 0
+    ret r2
+  end
+  ret 0
+end

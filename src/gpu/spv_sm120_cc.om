@@ -61,6 +61,7 @@ global bwcMaxReg     uint 1
 global bwcHasExit    uchar 1
 global bwcDefCtrl    uint 1
 global bwcYldCtrl    uint 1
+global bwcIrMeta     ulong 8
 
 global bwcTypeKind   uchar 2048
 global bwcTypeElem   uint 2048
@@ -123,6 +124,32 @@ fn bwc_get_smem_bytes to uint
   ret get bwcSmemBytes 0
 end
 
+fn bwc_get_ir_meta idx ulong to ulong
+  if ge idx SPVIR_META_LEN
+    ret 0
+  end
+  ret get bwcIrMeta idx
+end
+
+fn bwc_map_spvir_err rc int to bool
+  if eq rc SPVIR_ERR_MAGIC
+    ret bwc_set_err BWC_ERR_MAGIC
+  end
+  if eq rc SPVIR_ERR_BOUND
+    ret bwc_set_err BWC_ERR_BOUND
+  end
+  if or eq rc SPVIR_ERR_INSN_ZERO eq rc SPVIR_ERR_INSN_EOF
+    ret bwc_set_err BWC_ERR_TRUNC
+  end
+  if or eq rc SPVIR_ERR_INCOMPAT_ADA_EXT eq rc SPVIR_ERR_INCOMPAT_PHYS_BUF
+    ret bwc_set_err BWC_ERR_UNSUPPORTED
+  end
+  if eq rc SPVIR_ERR_TRUNC
+    ret bwc_set_err BWC_ERR_SIZE
+  end
+  ret bwc_set_err BWC_ERR_UNSUPPORTED
+end
+
 fn bwc_padded_code_bytes to ulong
   raw = mul bw_get_ip 16
   if eq raw 0
@@ -169,6 +196,9 @@ fn bwc_reset to void
   put bwcFixCnt 0 0
   put bwcDefCtrl 0 bw_ctrl 1 0 BW_BAR_NONE BW_BAR_NONE 0 0
   put bwcYldCtrl 0 bw_ctrl 6 1 BW_BAR_NONE BW_BAR_NONE 0 0
+  for z ulong SPVIR_META_LEN bound 8
+    put bwcIrMeta z 0
+  end
   for i ulong BWC_MAX_IDS bound 2048
     put bwcTypeKind i 0
     put bwcTypeElem i 0
@@ -1086,26 +1116,44 @@ fn bwc_exec_inst pos ulong wc uint op uint to bool
   ret bwc_exec_alu op pos wc
 end
 
-fn bwc_compile_loaded nw ulong to bool
-  if lt nw 5
+fn bwc_compile_words words view uint * nw ulong to bool
+  if or lt nw 5 or gt nw BWC_MAX_WORDS lt len words nw
     ret bwc_set_err BWC_ERR_SIZE
   end
-  if ne get bwcW 0 BWC_SPV_MAGIC
-    ret bwc_set_err BWC_ERR_MAGIC
+  meta = new ulong 8 0
+  insn = new uint 2 0
+  irc = spvir_parse_module words nw meta
+  if ne irc SPVIR_OK
+    ret bwc_map_spvir_err irc
   end
-  bnd = get bwcW 3
-  if gt ulong bnd BWC_MAX_IDS
+  for z ulong SPVIR_META_LEN bound 8
+    put bwcIrMeta z get meta z
+  end
+  if spvir_has_flag meta SPVIR_FLAG_ADA_EXT
+    ret bwc_set_err BWC_ERR_UNSUPPORTED
+  end
+  if gt get meta SPVIR_META_FN_COUNT 0
+    crc = spvir_check_backend_compat meta SPVIR_BE_SM120
+    if ne crc SPVIR_OK
+      ret bwc_map_spvir_err crc
+    end
+  end
+  bnd_u = get meta SPVIR_META_BOUND
+  if or eq bnd_u 0 gt bnd_u BWC_MAX_IDS
     ret bwc_set_err BWC_ERR_BOUND
+  end
+  for i ulong nw bound 16384
+    put bwcW i get words i
   end
   put bwcNW 0 nw
   pos = ulong 5
   while lt pos nw bound 16384
-    hdr = get bwcW pos
-    wc = shr hdr 16
-    op = and hdr 65535
-    if or eq wc 0 gt add pos ulong wc nw
-      ret bwc_set_err BWC_ERR_TRUNC
+    drc = spvir_decode_insn words nw pos insn
+    if ne drc SPVIR_OK
+      ret bwc_map_spvir_err drc
     end
+    wc = get insn 0
+    op = get insn 1
     if not bwc_exec_inst pos wc op
       ret false
     end
@@ -1129,33 +1177,18 @@ end
 
 fn bwc_compile_bytes spv view uchar * nbytes ulong to bool
   bwc_reset
-  if or eq nbytes 0 or lt nbytes 20 ne and nbytes 3 0
-    ret bwc_set_err BWC_ERR_SIZE
+  wbuf = new uint 16384 0
+  nw_out = new ulong 1 0
+  urc = spvir_unpack_bytes spv nbytes wbuf BWC_MAX_WORDS nw_out
+  if ne urc SPVIR_OK
+    ret bwc_map_spvir_err urc
   end
-  nw = div nbytes 4
-  if gt nw BWC_MAX_WORDS
-    ret bwc_set_err BWC_ERR_SIZE
-  end
-  for i ulong nw bound 16384
-    bo = mul i 4
-    w0 = uint get spv bo
-    w1 = shl uint get spv add bo 1 8
-    w2 = shl uint get spv add bo 2 16
-    w3 = shl uint get spv add bo 3 24
-    put bwcW i or or w0 w1 or w2 w3
-  end
-  ret bwc_compile_loaded nw
+  ret bwc_compile_words wbuf get nw_out 0
 end
 
 fn bwc_compile_u32 words view uint * nw ulong to bool
   bwc_reset
-  if or lt nw 5 gt nw BWC_MAX_WORDS
-    ret bwc_set_err BWC_ERR_SIZE
-  end
-  for i ulong nw bound 16384
-    put bwcW i get words i
-  end
-  ret bwc_compile_loaded nw
+  ret bwc_compile_words words nw
 end
 
 fn bwc_fill_qmd qmd edit uint * code_va ulong gx uint gy uint gz uint to bool

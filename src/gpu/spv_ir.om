@@ -38,7 +38,7 @@ const SPVIR_CAP_GROUP_SHUFFLE    uint 65
 const SPVIR_CAP_PHYS_STORAGE_BUF uint 5347
 const SPVIR_ADDR_PHYS_STORAGE64  uint 5348
 const SPVIR_ADA_EXT_MIN          uint 200
-const SPVIR_ADA_EXT_MAX          uint 213
+const SPVIR_ADA_EXT_MAX          uint 217
 
 note Capability / feature bitflags stored in out_meta[SPVIR_META_CAP_FLAGS]
 const SPVIR_FLAG_SHADER        ulong 1

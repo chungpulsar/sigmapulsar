@@ -10,8 +10,15 @@ const L2V_W_B   ulong 0x1d000000
 const L2V_W_R   ulong 0x3a000000
 const L2V_W_TMP ulong 0x57000000
 const L2V_W_IM  ulong 0x74000000
+const L2V_HMMA_F16_DEFAULT ulong 1
 
-global l2vPipes     ulong 8
+text l2vEnvPath "/proc/self/environ"
+text l2vEnvKey  "OMEGAPULSAR_VAE_HMMA_F16="
+
+global l2vPipes     ulong 9
+global l2vHmmaMode  ulong 1
+global l2vHmmaEnv   ulong 1
+global l2vEnvBuf    uchar 4096
 global l2vTensorOff ulong 4096
 global l2vWtPos     ulong 1
 global l2vOnesOff   ulong 1
@@ -288,6 +295,76 @@ spv_op 1 56
 ret spv_bytes
 end
 
+fn l2v_scan_env_hmma to ulong
+fd = fopen l2vEnvPath 0 len l2vEnvPath 0 0
+if lt fd 0
+ret L2V_HMMA_F16_DEFAULT
+end
+ifd = int fd
+res = L2V_HMMA_F16_DEFAULT
+kl = len l2vEnvKey
+chunks = ulong 0
+while lt chunks 64 bound 64
+n = read ifd l2vEnvBuf 0 4096
+if le n 0
+chunks = ulong 64
+else
+un = ulong n
+pos = ulong 0
+while lt pos un bound 4096
+if le add pos add kl 1 un
+ok = true
+for j ulong kl bound 64
+if ne get l2vEnvBuf add pos j get l2vEnvKey j
+ok = false
+end
+end
+if ok
+ch = get l2vEnvBuf add pos kl
+if eq ch 49
+res = ulong 1
+end
+if eq ch 48
+res = ulong 0
+end
+end
+end
+inEntry = true
+while and inEntry lt pos un bound 4096
+if eq get l2vEnvBuf pos 0
+inEntry = false
+end
+pos = add pos 1
+end
+end
+chunks = add chunks 1
+end
+end
+ign = fclose ifd
+ret res
+end
+
+fn l2v_set_hmma_f16 v ulong to void
+if ne v 0
+put l2vHmmaMode 0 1
+else
+put l2vHmmaMode 0 0
+end
+put l2vHmmaEnv 0 1
+end
+
+fn l2v_get_hmma_f16 to ulong
+if eq get l2vHmmaEnv 0 0
+put l2vHmmaMode 0 l2v_scan_env_hmma
+put l2vHmmaEnv 0 1
+end
+ret get l2vHmmaMode 0
+end
+
+fn l2v_hmma_f16_pipe to ulong
+ret get l2vPipes 8
+end
+
 fn l2v_build_pipes to bool
 put l2vPipes 0 vk_create_pipeline SPV_BASE emit_k0_bf16_gemm
 put l2vPipes 1 vk_create_pipeline SPV_BASE emit_vid_im2col3d_bf16
@@ -297,6 +374,7 @@ put l2vPipes 4 vk_create_pipeline SPV_BASE emit_k9_res_add
 put l2vPipes 5 vk_create_pipeline SPV_BASE emit_vid_depth_to_space
 put l2vPipes 6 vk_create_pipeline SPV_BASE emit_l2v_d2s_res_add
 put l2vPipes 7 vk_create_pipeline SPV_BASE emit_l2v_s2d_res
+put l2vPipes 8 vk_create_pipeline SPV_BASE emit_k0_f16_hmma_gemm
 for i ulong 8
 if eq get l2vPipes i 0
 ret false
@@ -460,8 +538,24 @@ vk_w32 3092 uint shr wOff 2
 vk_w32 3096 uint shr add offOut mul ft fStride 2
 vk_w32 3100 uint shr bOff 2
 vk_w32 3104 0
+useF16 = false
+if ne l2v_get_hmma_f16 0
+if ne get l2vPipes 8 0
+if and ge HW 2048 and ge Cout 512 and ge mul HW Cout 4194304 and ge Kp 128 eq and Kp 15 0
+if eq and wOff 15 0
+useF16 = true
+end
+end
+end
+end
+if useF16
+if not vko_disp_wt wtBase get l2vPipes 8 9 div add Cout 127 128 div add HW 127 128 1
+ret false
+end
+else
 if not vko_disp_wt wtBase get l2vPipes 0 9 div add Cout 63 64 div add HW 63 64 1
 ret false
+end
 end
 ft = add ft 1
 end
@@ -710,8 +804,24 @@ vk_w32 3092 uint shr wOff 2
 vk_w32 3096 uint shr add offOut mul ft fStride 2
 vk_w32 3100 uint shr bOff 2
 vk_w32 3104 0
+useF16 = false
+if ne l2v_get_hmma_f16 0
+if ne get l2vPipes 8 0
+if and ge HW 2048 and ge Cout 512 and ge mul HW Cout 4194304 and ge Kp 128 eq and Kp 15 0
+if eq and wOff 15 0
+useF16 = true
+end
+end
+end
+end
+if useF16
+if not vko_disp_wt wtBase get l2vPipes 8 9 div add Cout 127 128 div add HW 127 128 1
+ret false
+end
+else
 if not vko_disp_wt wtBase get l2vPipes 0 9 div add Cout 63 64 div add HW 63 64 1
 ret false
+end
 end
 ft = add ft 1
 end
