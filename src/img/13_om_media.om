@@ -77,7 +77,7 @@ const OM_CMP_STRIP_CAP ulong 2097152
 global g_om_cmp_a uchar 16777216
 global g_om_cmp_b uchar 16777216
 
-text t_om_ver_out "om-media 1.7.0\n"
+text t_om_ver_out "om-media 1.8.0\n"
 text t_om_help_out "Usage:\n  om-media --version\n  om-media --help\n  om-media drawtext <in.png> <out.png> [--font <ttf>] --text <str> [--x <px>] [--y <px>] [--size <8..256>] [--color <RRGGBB>] [--shadow] [--center] ...\n  om-media encode <in1.spv> [in2.spv ...] --out <out.mp4> [--fps <1..120>] [--audio <in.wav|auto>] [--qp <0..51>]\n  om-media audio <in.wav> --out <out.m4a>\n  om-media master <in.wav> --out <out.wav|out.m4a> [--sr <24000|48000>]\n  om-media mix <bg.wav> <fg.wav> --out <out.wav> [--bg-gain <0..4096|0.0..4.0>] [--fg-gain <0..4096|0.0..4.0>] [--offset-ms <N>]\n  om-media png2spv <in.png> <out.spv> --frames <1..65536> [--fps <1..120>]\n  om-media spv-edit <in.spv> <out.spv> [--trim <start>:<end>] [--speed <1..64>] [--fps <1..120>]\n  om-media fit <in.png|in.spv> <out.png|out.spv> --size <WxH> [--mode <contain|cover>] [--bg <RRGGBB>] [--fps <1..120>]\n  om-media overlay <base.png|base.spv> <mark.png> <out.png|out.spv> [--x <px>] [--y <px>] [--opacity <0..100>] [--fps <1..120>]\n  om-media svg2png <in.svg> <out.png> [--size <WxH>] [--bg <RRGGBB>]\n  om-media jpg <in.png> --out <out.jpg> [--q <1..100>]\n  om-media jpg2png <in.jpg> --out <out.png>\n  om-media diff <a.png> <b.png> --out <diff.png> [--gain <1..32>]\n  om-media grid <a.png> <b.png> --out <grid.png> [--pad <0..32>]\n  om-media grade <in.png> --out <out.png> [--brightness <-1024..1024>] [--contrast <256..4096>] [--saturation <0..4096>] [--warmth <-512..512>]\n  om-media inspect <file>\n"
 
 text t_om_f_ver "--version"

@@ -75,7 +75,7 @@ text t_rec_dir_arg "--dir"
 
 global g_rec_u32_out uint 1
 
-text t_rec_ver_out "omegapulsar-rec 1.7.0 (pure-omega h264+aac scripted mp4 recorder)\n"
+text t_rec_ver_out "omegapulsar-rec 1.8.0 (pure-omega h264+aac scripted mp4 recorder)\n"
 text t_rec_help_out "Usage: ./omegapulsar-rec [--script <demo.tsv>] [--out <clip.mp4>] [--spv <clip.spv>] [--size WxH] [--fps N] [--dir <dir>] [--font <ttf>]\nCommands: BANNER <text>, EXEC [ms] <cmd>, TERM_CLEAR, THEME <lunar|darkroom|daylight|pulsar>, MODEL <name>, PROMPT <text>, TYPE <text>, OPEN <path>, AUDIO <wav>, GEN, HOLD <ms>, PLAY <ms>, QUIT\n"
 text t_rec_def_out "out/demo.mp4"
 text t_rec_def_ban "1.6 MB Pure Omega  |  0 Python  |  0 PyTorch  |  0 CUDA  |  0 libc  |  0 ffmpeg"

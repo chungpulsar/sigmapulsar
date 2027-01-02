@@ -1,8 +1,8 @@
 key	value
-release_version	1.7.0
+release_version	1.8.0
 omc_version	2.1.7
 omc_sha256	e0589639a33a7f3abefa8d7de56f1b1ae548695a33b21530be8d82e488907ec9
-cli_version_line	omegapulsar 1.7.0
+cli_version_line	omegapulsar 1.8.0
 license_sha256	6704db5c14689996439a6550957d3aeffdd3704f6bdfe676ac4faca5ee27fdaa
 presets	flux3-klein,ltx25-22b
 required_gates	SPV_CODEC_TEST,MP4_READ_TEST,UI_OFFSCREEN_TEST,CLI_CONTRACT_TEST,AGENT_PIPE_TEST,MASK_EDIT_TEST,WORKER_IPC_TEST,PIXEL_VERIFY_TEST,WEIGHT_SHA_TEST,PURE_OMEGA_TEST,RELEASE_GATE

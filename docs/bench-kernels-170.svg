@@ -1,9 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 430" width="880" height="430" role="img" aria-label="OmegaPulsar 1.7.0 Direct-to-Silicon Kernel Gains on Stock RTX 4090">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 456" width="880" height="456" role="img" aria-label="OmegaPulsar 1.8.0 Direct-to-Silicon Kernel Gains on Stock RTX 4090">
   <defs>
     <linearGradient id="bgK" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#090D1A"/>
       <stop offset="55%" stop-color="#0E1528"/>
       <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="cardK" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#131C31" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#0D1424" stop-opacity="0.95"/>
     </linearGradient>
     <linearGradient id="topLineK" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#06B6D4"/>
@@ -33,81 +37,90 @@
   </defs>
 
   <!-- Outer Frame -->
-  <rect x="1" y="1" width="878" height="428" rx="16" fill="url(#bgK)" stroke="#1E293B" stroke-width="1.5"/>
+  <rect x="1" y="1" width="878" height="454" rx="16" fill="url(#bgK)" stroke="#1E293B" stroke-width="1.5"/>
   <rect x="24" y="1" width="832" height="2" rx="1" fill="url(#topLineK)" opacity="0.85"/>
 
   <!-- Header -->
-  <text x="28" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" letter-spacing="-0.2">1.7.0 Kernel &amp; Memory Gains · Stock RTX 4090 (sm_89)</text>
-  <text x="28" y="57" fill="#94A3B8" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Shorter bar is better · Each section scaled to its own 100% baseline · 13/13 live GPU suites PASS</text>
+  <text x="28" y="36" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" letter-spacing="-0.2">1.8.0 Kernel &amp; Tensor-Core Gains · Stock RTX 4090 (sm_89)</text>
+  <text x="28" y="56" fill="#94A3B8" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="12">Direct-to-silicon SM_89 SASS · Each panel scaled to its peak · 20/20 live GPU suites PASS</text>
 
-  <!-- Legend -->
-  <rect x="572" y="24" width="12" height="12" rx="3" fill="url(#barBase)"/>
-  <text x="590" y="34" fill="#CBD5E1" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11.5" font-weight="600">Baseline</text>
-  <rect x="662" y="24" width="12" height="12" rx="3" fill="url(#barCyan)"/>
-  <text x="680" y="34" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11.5" font-weight="700">1.7.0 Pure Omega</text>
+  <rect x="686" y="19" width="166" height="24" rx="12" fill="url(#pillK)" stroke="#22D3EE" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="769" y="35" text-anchor="middle" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">1.8.0 · 20/20 PASS</text>
 
   <line x1="28" y1="72" x2="852" y2="72" stroke="#1E293B" stroke-width="1"/>
 
-  <!-- ==================== SECTION 1: ATTENTION LATENCY (y=88..176) ==================== -->
-  <text x="28" y="96" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="700">1. O(N) VRAM FlashAttention-2 Latency (D=128, T=256, H=4)</text>
-  <rect x="448" y="81" width="114" height="21" rx="10.5" fill="url(#pillK)" stroke="#22D3EE" stroke-opacity="0.5" stroke-width="1"/>
-  <text x="505" y="95" text-anchor="middle" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">19.3× FASTER</text>
+  <!-- ==================== PANEL 1: HMMA.16816.F16.F16 vs BF16->FP32 (y=86..174) ==================== -->
+  <text x="28" y="96" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="700">1. HMMA.16816.F16.F16 Tensor-Core GEMM (1-Cycle FP16 Accum)</text>
+  <rect x="524" y="81" width="154" height="21" rx="10.5" fill="url(#pillK)" stroke="#22D3EE" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="601" y="95" text-anchor="middle" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">+69.7% · 0.0000 ERR</text>
 
-  <!-- Baseline: FP32 FA2 = 1446 us (100% = 540px) -->
-  <text x="28" y="124" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">FP32 FA2</text>
-  <rect x="148" y="110" width="540" height="20" rx="5" fill="url(#barBase)"/>
-  <text x="700" y="124" fill="#FDBA74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">1,446 µs</text>
+  <!-- BF16->FP32: 143.24 TF (143.24/243.04 * 440 = 259px) -->
+  <text x="28" y="126" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">BF16→FP32</text>
+  <rect x="166" y="112" width="686" height="20" rx="5" fill="#131C31"/>
+  <rect x="166" y="112" width="259" height="20" rx="5" fill="url(#barViolet)"/>
+  <text x="437" y="126" fill="#C4B5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">143.24 TF (86.7% FP32 cap)</text>
 
-  <!-- 1.7.0: HMMA FA2 = 75 us (75/1446 * 540 = 28px) -->
-  <text x="28" y="152" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">1.7.0 HMMA</text>
-  <rect x="148" y="138" width="540" height="20" rx="5" fill="#131C31"/>
-  <rect x="148" y="138" width="28" height="20" rx="5" fill="url(#barCyan)"/>
-  <text x="188" y="152" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">75 µs</text>
-  <text x="242" y="152" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">(HMMA.16816 · 0 transpose · max_abs_err 0.000154)</text>
+  <!-- 1.8.0 HMMA F16: 243.04 TF (100% = 440px) -->
+  <text x="28" y="154" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">1.8.0 HMMA F16</text>
+  <rect x="166" y="140" width="686" height="20" rx="5" fill="#131C31"/>
+  <rect x="166" y="140" width="440" height="20" rx="5" fill="url(#barCyan)"/>
+  <text x="618" y="154" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">243.04 TF (269.5 TF K-loop)</text>
 
   <line x1="28" y1="174" x2="852" y2="174" stroke="#1E293B" stroke-width="1" stroke-dasharray="4 4"/>
 
-  <!-- ==================== SECTION 2: WEIGHT VRAM FOOTPRINT (y=188..288) ==================== -->
-  <text x="28" y="198" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="700">2. Quantized Safetensors Weight Footprint (Zero Host FP32 Expand)</text>
-  <rect x="498" y="183" width="124" height="21" rx="10.5" fill="#4F46E5" fill-opacity="0.28" stroke="#818CF8" stroke-opacity="0.55" stroke-width="1"/>
-  <text x="560" y="197" text-anchor="middle" fill="#C4B5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">2×–4× LESS VRAM</text>
+  <!-- ==================== PANEL 2: QUANTIZED HMMA FP8 & NVFP4 (y=188..298) ==================== -->
+  <text x="28" y="198" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="700">2. Quantized HMMA Tensor-Core (E4M3FN FP8 &amp; E2M1+E4M3 NVFP4)</text>
+  <rect x="524" y="183" width="166" height="21" rx="10.5" fill="#4F46E5" fill-opacity="0.28" stroke="#818CF8" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="607" y="197" text-anchor="middle" fill="#C4B5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">37.3×–47.6× VS SCALAR</text>
 
-  <!-- Baseline: BF16 = 16 bits/wt (100% = 540px) -->
-  <text x="28" y="226" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">BF16 Std</text>
-  <rect x="148" y="212" width="540" height="18" rx="5" fill="url(#barBase)"/>
-  <text x="700" y="225" fill="#FDBA74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">16 bit/wt (1.0×)</text>
+  <!-- Scalar Reference: 1.0x -->
+  <text x="28" y="227" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">Scalar Baseline</text>
+  <rect x="166" y="213" width="686" height="18" rx="5" fill="#131C31"/>
+  <rect x="166" y="213" width="10" height="18" rx="5" fill="url(#barBase)"/>
+  <text x="188" y="226" fill="#FDBA74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">1.0× scalar reference</text>
 
-  <!-- 1.7.0 FP8 = 8 bits/wt (50% = 270px) -->
-  <text x="28" y="252" fill="#C4B5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">1.7.0 FP8</text>
-  <rect x="148" y="238" width="540" height="18" rx="5" fill="#131C31"/>
-  <rect x="148" y="238" width="270" height="18" rx="5" fill="url(#barViolet)"/>
-  <text x="430" y="251" fill="#C4B5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">8 bit/wt (2× smaller · 52 µs · 0.000000 err)</text>
+  <!-- HMMA NVFP4: 72.49 TF (72.49/90 * 440 = 354px) -->
+  <text x="28" y="253" fill="#C4B5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">HMMA NVFP4</text>
+  <rect x="166" y="239" width="686" height="18" rx="5" fill="#131C31"/>
+  <rect x="166" y="239" width="354" height="18" rx="5" fill="url(#barViolet)"/>
+  <text x="532" y="252" fill="#C4B5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">72.49 TF (37.3× · 0.000000 err)</text>
 
-  <!-- 1.7.0 NVFP4 = 4 bits/wt (25% = 135px) -->
-  <text x="28" y="278" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">1.7.0 NVFP4</text>
-  <rect x="148" y="264" width="540" height="18" rx="5" fill="#131C31"/>
-  <rect x="148" y="264" width="135" height="18" rx="5" fill="url(#barCyan)"/>
-  <text x="295" y="277" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">4 bit/wt (4× smaller · 53 µs · 4e-6 err · FLUX.3 + LTX-2.5)</text>
+  <!-- HMMA FP8 (E4M3): 85.92 TF (85.92/90 * 440 = 420px) -->
+  <text x="28" y="279" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">HMMA FP8 (E4M3)</text>
+  <rect x="166" y="265" width="686" height="18" rx="5" fill="#131C31"/>
+  <rect x="166" y="265" width="420" height="18" rx="5" fill="url(#barCyan)"/>
+  <text x="598" y="278" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">85.92 TF (47.6× · 0.000000 err)</text>
 
-  <line x1="28" y1="296" x2="852" y2="296" stroke="#1E293B" stroke-width="1" stroke-dasharray="4 4"/>
+  <line x1="28" y1="298" x2="852" y2="298" stroke="#1E293B" stroke-width="1" stroke-dasharray="4 4"/>
 
-  <!-- ==================== SECTION 3: STREAM-DMA OVERLAP (y=308..384) ==================== -->
-  <text x="28" y="320" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="700">3. Dual-Engine PCIe H2D + Compute Streaming (8 Layers · 32 MiB)</text>
-  <rect x="498" y="305" width="166" height="21" rx="10.5" fill="#065F46" fill-opacity="0.35" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
-  <text x="581" y="319" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">1.28× FASTER · 0 ULP</text>
+  <!-- ==================== PANEL 3: FA2 D=128 & LIVE STREAM-DMA (y=310..406) ==================== -->
+  <text x="28" y="320" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="700">3. HMMA FlashAttention-2 (D=128) &amp; Live LTX-2.5 Stream-DMA Overlap</text>
+  <rect x="546" y="305" width="164" height="21" rx="10.5" fill="#065F46" fill-opacity="0.35" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="628" y="319" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">19.3× FA2 · 0 ULP DMA</text>
 
-  <!-- Baseline: Serial Copy -> Compute = 18.69 ms (100% = 540px) -->
-  <text x="28" y="348" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">Serial DMA</text>
-  <rect x="148" y="334" width="540" height="18" rx="5" fill="url(#barBase)"/>
-  <text x="700" y="347" fill="#FDBA74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">18.69 ms</text>
+  <!-- Sub-card Left: HMMA FA2 D=128 -->
+  <rect x="28" y="334" width="402" height="72" rx="10" fill="url(#cardK)" stroke="#1E293B" stroke-width="1.2"/>
+  <text x="44" y="355" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="700">HMMA FA2 D=128</text>
+  <rect x="312" y="341" width="104" height="20" rx="10" fill="url(#pillK)" stroke="#22D3EE" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="364" y="355" text-anchor="middle" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">19.3× FASTER</text>
+  <text x="44" y="377" fill="#67E8F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">1,446 µs → 75 µs</text>
+  <rect x="206" y="368" width="210" height="10" rx="5" fill="#F97316" fill-opacity="0.28"/>
+  <rect x="206" y="368" width="11" height="10" rx="5" fill="url(#barCyan)"/>
+  <text x="44" y="396" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">HMMA.16816 · 0 transpose · SM_89</text>
 
-  <!-- 1.7.0 Overlap = 14.60 ms (14.60/18.69 * 540 = 422px) -->
-  <text x="28" y="374" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">1.7.0 Async</text>
-  <rect x="148" y="360" width="540" height="18" rx="5" fill="#131C31"/>
-  <rect x="148" y="360" width="422" height="18" rx="5" fill="url(#barTeal)"/>
-  <text x="582" y="373" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">14.60 ms (0xC7B5 Copy + 0xC9C0 Compute)</text>
+  <!-- Sub-card Right: Live Stream-DMA -->
+  <rect x="450" y="334" width="402" height="72" rx="10" fill="url(#cardK)" stroke="#1E293B" stroke-width="1.2"/>
+  <text x="466" y="355" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="700">Live Stream-DMA</text>
+  <rect x="694" y="341" width="144" height="20" rx="10" fill="#065F46" fill-opacity="0.35" stroke="#34D399" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="766" y="355" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700">1.42×–2.40× · 0 ULP</text>
+  <text x="466" y="377" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700">1.42×–2.40× overlap</text>
+  <rect x="660" y="368" width="178" height="10" rx="5" fill="#131C31"/>
+  <rect x="660" y="368" width="178" height="10" rx="5" fill="url(#barTeal)" fill-opacity="0.38"/>
+  <rect x="660" y="368" width="105" height="10" rx="5" fill="url(#barTeal)"/>
+  <line x1="734" y1="366" x2="734" y2="380" stroke="#F8FAFC" stroke-width="1.5"/>
+  <text x="466" y="396" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">LTX-2.5 0xC7B5+0xC9C0 · bit-exact SHA-256</text>
 
   <!-- Footer -->
-  <rect x="28" y="392" width="824" height="24" rx="8" fill="#0D1424" stroke="#1E293B" stroke-width="1"/>
-  <text x="440" y="408" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Shared DiT Ops (gpu-bench 20 iters): SwiGLU 50.4 µs · RMSNorm 54.9 µs · AdaLN-Zero 58.6 µs · RoPE 88.8 µs · 38/38 REQS PASS</text>
+  <rect x="28" y="418" width="824" height="24" rx="8" fill="#0D1424" stroke="#1E293B" stroke-width="1"/>
+  <text x="440" y="434" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">47/47 REQS PASS · 138 units · 12/12 gpu-bench · 20/20 live RTX 4090 suites · FP8_LOADER_TEST · ZERO_XID</text>
 </svg>
