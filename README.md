@@ -36,7 +36,7 @@
 
 ## Benchmarks (Stock RTX 4090, `sm_89`)
 
-Silicon-verified on one stock `NVIDIA GeForce RTX 4090` (`24 GiB`, Linux x86-64, driver `620.85.02`, `ZERO_XID`) · Clean-commit receipt [`evidence/gpu-gate-373d3ca.ed758b0a642a.tsv`](evidence/gpu-gate-373d3ca.ed758b0a642a.tsv) (`dirty=0`, `9/9` runnable `PASS`, `08_f3_lora` `BLOCKED_HARDWARE`) · `./bin/gpu-bench` (`12/12` `PASS`).
+Silicon-verified on one stock `NVIDIA GeForce RTX 4090` (`24 GiB`, Linux x86-64, driver `620.85.02`, `ZERO_XID`) · Clean-commit receipt [`evidence/gpu-gate-d62e316.14f6f29fb2b7.tsv`](evidence/gpu-gate-d62e316.14f6f29fb2b7.tsv) (`dirty=0`, `9/9` runnable `PASS`, `08_f3_lora` `BLOCKED_HARDWARE`) · `./bin/gpu-bench` (`12/12` `PASS`).
 
 <div align="center">
 
@@ -65,9 +65,9 @@ Silicon-verified on one stock `NVIDIA GeForce RTX 4090` (`24 GiB`, Linux x86-64,
 | **`1.5.0`** | `1e0b90f` | `5.12 s` | `6.74 s` | `22.68 s` / `23.78 s` | `6/6` live GPU suites (`FP8`, `NVFP4`, `FA2`, `DiT Ops`), prompt cache, Kokoro-82M |
 | **`1.6.0`** | `dcd5fb1` | *(kernel verified)* | *(kernel verified)* | *(kernel verified)* | `8/8` GPU suites, embedded `8.3 KB` Bezier font, `6/6` `omega-space` practices, zero-wake UI |
 | **`1.7.0`** | `373d3ca` | `5.19 s` *(`0.66 s` warm)* | `6.75 s` *(`2.45 s` warm)* | `22.74 s` / `23.86 s` *(`2.21 s` warm)* | `13/13` live GPU suites + `FP8_LOADER_TEST`, `38/38` REQS, HMMA FA2 (`19.3×`), E2E FP8/NVFP4, Stream-DMA (`1.28×`), `--auto-tune`, UI TTS/mux |
-| **`1.8.0`** | `effb2e1` | *(kernel & VAE verified)* | *(kernel & VAE verified)* | *(`-0.91 s` 25f+audio DMA)* | **`20/20` live GPU suites + `FP8_LOADER_TEST`, `47/47` REQS, `138/138` units, `12/12` `gpu-bench`, `243.04 TF` `HMMA.16816.F16.F16`, `85.92 TF` `FP8`, `72.49 TF` `NVFP4`, `HMMA` VAE (`1.15–1.27×`, `60.7–62.2 dB`), `ltx25` Stream-DMA (`1.42–2.40×` H2D), `spv_hmma_tile.om` & `4/4` non-`sm89` `spv_ir.om`** |
+| **`1.8.0`** | `d62e316` | `5.11 s` *(`0.66 s` warm)* | `6.75 s` *(`2.45 s` warm)* | `22.66 s` / `24.05 s` *(`2.21 s` warm)* | **`20/20` live GPU suites + `FP8_LOADER_TEST`, `47/47` REQS, `138/138` units, `12/12` `gpu-bench`, `243.04 TF` `HMMA.16816.F16.F16`, `85.92 TF` `FP8`, `72.49 TF` `NVFP4`, `HMMA` VAE (`1.15–1.27×`, `60.7–62.2 dB`), `ltx25` Stream-DMA (`1.42–2.40×` H2D), `spv_hmma_tile.om` & `4/4` non-`sm89` `spv_ir.om`** |
 
-> Cold CLI matrix timings from `1.3.0+` include fresh process startup + disk weight load + prompt encode; persistent `--daemon` / REPL warm latency remains **`0.66 s`** (`flux3-klein 512²`), **`2.45 s`** (`1024²`), and **`2.21 s`** (`ltx25-22b` video). Full ablation & `SM_89` ISA breakdown: [docs/SM89-BENCHMARKS-AND-POSTMORTEM.md](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md) · Hardware receipt: [evidence/gpu-gate-373d3ca.ed758b0a642a.tsv](evidence/gpu-gate-373d3ca.ed758b0a642a.tsv).
+> Cold CLI matrix timings from `1.3.0+` include fresh process startup + disk weight load + prompt encode; persistent `--daemon` / REPL warm latency remains **`0.66 s`** (`flux3-klein 512²`), **`2.45 s`** (`1024²`), and **`2.21 s`** (`ltx25-22b` video). Full ablation & `SM_89` ISA breakdown: [docs/SM89-BENCHMARKS-AND-POSTMORTEM.md](docs/SM89-BENCHMARKS-AND-POSTMORTEM.md) · Hardware receipt: [evidence/gpu-gate-d62e316.14f6f29fb2b7.tsv](evidence/gpu-gate-d62e316.14f6f29fb2b7.tsv).
 
 ---
 
@@ -157,7 +157,7 @@ OMC=./omc-x86_64 ./build test
 | Platform / Subsystem | Status | Notes |
 |---|---|---|
 | **Linux x86-64 (AMD / Intel CPUs)** | `PASS` | Primary qualified static ELF target (`0` Python, `0` CUDA, `0` libc) |
-| **NVIDIA Ada (`sm_89`: RTX 4060–4090, 8–24 GB)** | `PASS` / `VISUALLY_VERIFIED` | Receipt [`373d3ca`](evidence/gpu-gate-373d3ca.ed758b0a642a.tsv), `20/20` live GPU suites + `FP8_LOADER_TEST`, `8–24 GB` tiers, `flux3-klein` & `ltx25-22b` |
+| **NVIDIA Ada (`sm_89`: RTX 4060–4090, 8–24 GB)** | `PASS` / `VISUALLY_VERIFIED` | Receipt [`d62e316`](evidence/gpu-gate-d62e316.14f6f29fb2b7.tsv), `20/20` live GPU suites + `FP8_LOADER_TEST`, `8–24 GB` tiers, `flux3-klein` & `ltx25-22b` |
 | **NVIDIA Ampere (`sm_86`: RTX 3060–3090, 8–24 GB)** | Host `PASS` · Silicon `BLOCKED_HARDWARE` | Direct `AMPERE_COMPUTE_B (0xc7c0)` + `sm86_arch.om` (`SM86_TEST PASS`) — hardware testers welcome |
 | **NVIDIA Blackwell (`sm_120`: RTX 5070–5090)** | Host `PASS` · Silicon `BLOCKED_HARDWARE` | `bw_arch.om` + `sm120_enc.om` + `qmd_v5.om` + `spv_sm120_cc.om` (`spv_ir.om` `PASS`) + `NVFP4` — hardware testers welcome |
 | **AMD RDNA 3/4 (RX 7000 / 9000)** | Host `PASS` · Silicon `BLOCKED_HARDWARE` | Direct `/dev/kfd` HSA AQL (`rdna3_arch.om`, `rdna3_enc.om`, `kfd_ctx.om`, `spv_rdna3_cc.om` on `spv_ir.om` `PASS`) |
